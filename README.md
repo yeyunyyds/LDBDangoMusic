@@ -224,3 +224,5 @@ AFK 运镜需要兼容 FreeCamera ABI v4 的 [L4D2Visual](https://github.com/yey
 ## Folia 音乐来源
 
 选择 Folia (Stage API)，在 Folia 中启用 Stage Mode / Stage API 与歌词接口。插件读取本地 Stage API，无需 SMTC 桥接 EXE。普通歌词仍支持原有来源。游戏内效果、第三方模型及联机兼容性需要实际验证。
+
+鸟瞰地面歌词使用独立的 270×90 世界面板，可放置在人物附近或脚下；每句固定位置和方向，其他歌词模式尺寸保持不变。

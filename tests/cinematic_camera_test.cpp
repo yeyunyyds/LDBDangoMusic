@@ -37,6 +37,34 @@ int main(){
  const auto preferred=freePanel(Style::Bird,groundActor,{0,-300,300});
  assert(findGround(groundActor,{0,-300,300},floor,[&](const wall::Panel& p){++attempts;return wall::dot(p.center-groundActor.center,preferred.right)<0;},groundPanel));
  assert(attempts==2&&std::abs(groundPanel.center.z-.75f)<.01f);
+ assert(groundPanel.width==270.f&&groundPanel.height==90.f);
+ assert(std::abs(length(Vec3{groundPanel.center.x,groundPanel.center.y,0})-52.f)<.01f);
+ // The actor's own position must be eligible, even if all side panels fail.
+ wall::Panel underActor;
+ assert(findGround(groundActor,{0,-300,300},floor,[&](const wall::Panel& p){
+  return std::hypot(p.center.x-groundActor.center.x,p.center.y-groundActor.center.y)<.01f;
+ },underActor));
+ assert(underActor.width==270.f&&underActor.height==90.f);
+ // Retain the original common panel geometry for other cinematic styles.
+ const auto orbit=freePanel(Style::Orbit,groundActor,{0,-300,300});
+ const auto wide=freePanel(Style::Wide,groundActor,{0,-300,300});
+ const auto commonBird=freePanel(Style::Bird,groundActor,{0,-300,300});
+ assert(orbit.width==150.f&&orbit.height==50.f);
+ assert(wide.width==270.f&&wide.height==85.f);
+ assert(commonBird.width==180.f&&commonBird.height==60.f);
+ // Non-bird mode must not request a ground placement.
+ GroundTrack nonBird;unsigned nonBirdCalls=0;
+ nonBird.update(1,100,500,false,[&](wall::Panel&){++nonBirdCalls;return true;});
+ assert(nonBirdCalls==0&&nonBird.anchors.empty());
+ // The enlarged rectangle must still have actual support across its extent.
+ auto narrowFloor=[&](Vec3 a,Vec3 b,trace::Result& r){
+  floor(a,b,r);if(r.fraction<1&&std::abs(r.end.x)>40.f){r={};r.start=a;r.end=b;}return true;
+ };
+ assert(!findGround(groundActor,{0,-300,300},narrowFloor,[](const wall::Panel&){return true;},underActor));
+ unsigned rayCount=0;
+ auto countFloor=[&](Vec3 a,Vec3 b,trace::Result& r){++rayCount;return floor(a,b,r);};
+ assert(!findGround(groundActor,{0,-300,300},countFloor,[](const wall::Panel&){return false;},underActor));
+ assert(rayCount<=120);
  GroundTrack track;unsigned placements=0;
  auto place=[&](wall::Panel& p){++placements;p=groundPanel;return true;};
  track.update(1,100,500,true,place);auto fixedGround=track.anchors.front().panel;

@@ -3,20 +3,27 @@
 #include "source_trace_contract.hpp"
 #include <vector>
 namespace dango::cinematic {
-// Eight candidate directions, checked against actual world ground and view.
+// Bird-only ground geometry: larger text, with near/under-actor candidates.
+inline constexpr float BirdGroundWidth=270.f,BirdGroundHeight=90.f;
+// Check actual world ground and view; no actor exclusion.
 template<class Cast,class OnScreen> bool findGround(const Actor& actor,Vec3 eye,Cast cast,OnScreen onScreen,wall::Panel& out){
  if(!actor.ready)return false;
  const auto preferred=freePanel(Style::Bird,actor,eye);
  const float offsets[]={0,pi,pi*.5f,-pi*.5f,pi*.25f,-pi*.25f,pi*.75f,-pi*.75f};
  unsigned budget=120;
  auto ray=[&](Vec3 a,Vec3 b,trace::Result& hit){if(!budget)return false;--budget;return cast(a,b,hit);};
- for(float angle:offsets){
+ // Keep the existing bounded world-trace budget.
+ // Try near candidates early so the previous 120-ray cap cannot starve them
+ // after all eight distant candidates fail late in support/visibility checks.
+ for(float radius:{52.f,0.f,104.f})for(float angle:offsets){
+  if(radius==0.f&&angle!=0.f)continue;
+  if(!budget)return false;
   const Vec3 side{preferred.right.x*std::cos(angle)-preferred.right.y*std::sin(angle),preferred.right.x*std::sin(angle)+preferred.right.y*std::cos(angle),0};
-  const auto center=actor.center+side*104.f;
+  const auto center=actor.center+side*radius;
   trace::Result hit;
   if(!ray(center+Vec3{0,0,16},center-Vec3{0,0,96},hit)||!trace::wallHit(hit)||hit.plane.normal.z<.85f||std::abs(hit.end.z-(actor.center.z-38.f))>48.f)continue;
   wall::Panel panel;
-  if(!wall::makeSurfacePanel(hit.end,hit.plane.normal,180,60,actor.epoch,panel,1,preferred.up))continue;
+  if(!wall::makeSurfacePanel(hit.end,hit.plane.normal,BirdGroundWidth,BirdGroundHeight,actor.epoch,panel,1,preferred.up))continue;
   if(!onScreen(panel)||!trace::supported(panel,ray)||!trace::visible(panel,eye,ray))continue;
   out=panel;return true;
  }
