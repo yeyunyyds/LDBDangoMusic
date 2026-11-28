@@ -1,0 +1,128 @@
+name: Publish verified prebuilt L4D2DangoMusic v1.0.3
+on:
+  push:
+    branches: [release/publish-prebuilt-v1.0.3]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: finalize-prebuilt-v1.0.3
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  SOURCE_SHA: 6bb2df5cd1ec1b50666b583d61aa1c490fc80159
+  RELEASE_TAG: v1.0.3
+  RELEASE_ID: "461383652"
+  BUILD_RUN: "46190798846"
+  ARTIFACT_ID: "15282065405"
+  ARTIFACT_DIGEST: "sha256:f328a70e395cc45d7aba0487c81c049b96dd2c8bc1ec7d2a109613b23a3dec87"
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/release/publish-prebuilt-v1.0.3'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6bb2df5cd1ec1b50666b583d61aa1c490fc80159
+      - name: Verify exact prebuilt source, successful build jobs and artifact
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$SOURCE_SHA"
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" > /tmp/run.json
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN/jobs" > /tmp/jobs.json
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID" > /tmp/artifact.json
+          python3 - <<'PY'
+          import json, os
+          run=json.load(open('/tmp/run.json'))
+          assert run['head_sha']==os.environ['SOURCE_SHA'] and run['head_branch']=='main' and run['status']=='completed'
+          jobs=json.load(open('/tmp/jobs.json'))['jobs']
+          for name in ["verify"]:
+              assert any(j['name']==name and j['conclusion']=='success' for j in jobs), name
+          artifact=json.load(open('/tmp/artifact.json'))
+          assert not artifact['expired'] and artifact['name']=='L4D2DangoMusic-1.0.3-release-assets'
+          assert artifact['digest']==os.environ['ARTIFACT_DIGEST']
+          assert artifact['workflow_run']['id']==int(os.environ['BUILD_RUN'])
+          assert artifact['workflow_run']['head_sha']==os.environ['SOURCE_SHA']
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: L4D2DangoMusic-1.0.3-release-assets
+          path: release-assets
+          run-id: 46190798846
+          github-token: ${{ github.token }}
+      - name: Verify existing release assets without rebuilding
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum -c *.sha256)
+          python3 - <<'PY'
+          import os, hashlib, json
+          from pathlib import Path
+          from zipfile import ZipFile
+          p=Path('release-assets')
+          assert {f.name for f in p.iterdir()}==set(["L4D2DangoMusic-1.0.3-l4n.zip","L4D2DangoMusic-1.0.3-l4n.zip.sha256"])
+          source=os.environ['SOURCE_SHA']
+          for f in p.glob('*.zip'):
+              with ZipFile(f) as z:
+                  assert z.testzip() is None
+                  if f.name.endswith('-source.zip'):
+                      assert z.comment.decode()==source
+                  else:
+                      assert source in z.read('README.md').decode()
+          manifest={f.name:{'digest':'sha256:'+hashlib.sha256(f.read_bytes()).hexdigest(),'size':f.stat().st_size} for f in p.iterdir()}
+          Path('/tmp/manifest.json').write_text(json.dumps(manifest))
+          PY
+      - name: Replace draft assets by numeric ID then publish original build tag
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GH_REPO/releases/$RELEASE_ID"
+          gh api "$endpoint" > /tmp/draft.json
+          test "$(jq -r .draft /tmp/draft.json)" = true
+          test "$(jq -r .target_commitish /tmp/draft.json)" = "$SOURCE_SHA"
+          draft_tag="$(jq -r .tag_name /tmp/draft.json)"
+          test "$draft_tag" = "$RELEASE_TAG" || test "$draft_tag" = "untagged-f87a17e449161f305449"
+          existing="$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG" | cut -f1)"
+          test -z "$existing" || test "$existing" = "$SOURCE_SHA"
+          upload="$(jq -r .upload_url /tmp/draft.json | cut -d'{' -f1)"
+          test "$upload" = "https://uploads.github.com/$endpoint/assets"
+          python3 - <<'PY'
+          import json
+          draft=json.load(open('/tmp/draft.json'))
+          manifest=json.load(open('/tmp/manifest.json'))
+          names=[a['name'] for a in draft['assets']]
+          assert len(names)==len(set(names)) and set(names)<=set(manifest)
+          PY
+          for f in release-assets/*; do
+            name="$(basename "$f")"
+            digest="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+            gh api "$endpoint" > /tmp/current.json
+            test "$(jq -r .draft /tmp/current.json)" = true
+            old_id="$(jq -r --arg name "$name" '.assets[] | select(.name==$name) | .id' /tmp/current.json)"
+            if test -n "$old_id"; then
+              old_digest="$(jq -r --arg name "$name" '.assets[] | select(.name==$name) | .digest' /tmp/current.json)"
+              if test "$old_digest" = "$digest"; then continue; fi
+              gh api --method DELETE "repos/$GH_REPO/releases/assets/$old_id"
+            fi
+            curl --fail-with-body --silent --show-error -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary "@$f" "$upload?name=$name" > /tmp/uploaded.json
+            test "$(jq -r .name /tmp/uploaded.json)" = "$name"
+            test "$(jq -r .digest /tmp/uploaded.json)" = "$digest"
+          done
+          gh api "$endpoint" > /tmp/verified.json
+          python3 - <<'PY'
+          import json, os
+          release=json.load(open('/tmp/verified.json'))
+          manifest=json.load(open('/tmp/manifest.json'))
+          assert release['draft'] and release['target_commitish']==os.environ['SOURCE_SHA']
+          actual={a['name']:{'digest':a['digest'],'size':a['size']} for a in release['assets']}
+          assert len(release['assets'])==len(manifest) and actual==manifest
+          PY
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$SOURCE_SHA"
+          gh api --method PATCH "$endpoint" -f tag_name="$RELEASE_TAG" -f target_commitish="$SOURCE_SHA" -f body="$(cat "docs/releases/$RELEASE_TAG.md")" -F draft=false -F prerelease=false -f make_latest=true > /tmp/published.json
+          test "$(jq -r .draft /tmp/published.json)" = false
+          test "$(jq -r .prerelease /tmp/published.json)" = false
+          test "$(jq -r .tag_name /tmp/published.json)" = "$RELEASE_TAG"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$RELEASE_TAG"
+          jq '{html_url,tag_name,draft,target_commitish,assets:[.assets[].name]}' /tmp/published.json
