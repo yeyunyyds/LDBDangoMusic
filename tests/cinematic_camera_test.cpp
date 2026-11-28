@@ -36,7 +36,7 @@ int main(){
  wall::Panel groundPanel;unsigned attempts=0;
  const auto preferred=freePanel(Style::Bird,groundActor,{0,-300,300});
  assert(findGround(groundActor,{0,-300,300},floor,[&](const wall::Panel& p){++attempts;return wall::dot(p.center-groundActor.center,preferred.right)<0;},groundPanel));
- assert(attempts==2&&std::abs(groundPanel.center.z-.75f)<.01f);
+ assert(attempts==3&&std::abs(groundPanel.center.z-.75f)<.01f);
  assert(groundPanel.width==270.f&&groundPanel.height==90.f);
  assert(std::abs(length(Vec3{groundPanel.center.x,groundPanel.center.y,0})-52.f)<.01f);
  // The actor's own position must be eligible, even if all side panels fail.

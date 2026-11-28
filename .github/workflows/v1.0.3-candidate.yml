@@ -59,31 +59,51 @@ jobs:
           name: L4D2DangoMusic-1.0.3-release-assets
           path: build/packages/
           if-no-files-found: error
-  prepare-draft:
-    if: github.ref == 'refs/heads/main'
+  publish-release:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Publish L4D2DangoMusic v1.0.3 final verified candidate'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: publish-l4d2dangomusic-v1.0.3
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: L4D2DangoMusic-1.0.3-release-assets
           path: release-assets
-      - name: Prepare unpublished release draft
+      - name: Verify exact source and publish updated release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          (cd release-assets && sha256sum -c *.sha256)
           tag=v1.0.3
-          if gh release view "$tag" --json isDraft,targetCommitish > /tmp/release.json 2>/dev/null; then
-            test "$(jq -r .isDraft /tmp/release.json)" = true
-            test "$(jq -r .targetCommitish /tmp/release.json)" = "$GITHUB_SHA"
-          else
-            gh release create "$tag" --target "$GITHUB_SHA" --draft --title "L4D2DangoMusic $tag" --notes-file docs/releases/v1.0.3.md
-          fi
+          release_id=461383652
+          endpoint="repos/$GH_REPO/releases/$release_id"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          (cd release-assets && sha256sum -c *.sha256)
+          gh api "$endpoint" > /tmp/release.json
+          test "$(jq -r .tag_name /tmp/release.json)" = "$tag"
+          test "$(jq -r .draft /tmp/release.json)" = true
+          target="$(jq -r .target_commitish /tmp/release.json)"
+          test "$target" = "7d4021bbba49bf6bbf9def9662d6621d68777532" || test "$target" = "$GITHUB_SHA"
+          existing="$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)"
+          test -z "$existing" || test "$existing" = "$GITHUB_SHA"
+          gh api --method PATCH "$endpoint" -f target_commitish="$GITHUB_SHA" -f body="$(cat docs/releases/v1.0.3.md)" > /tmp/updated.json
+          test "$(jq -r .target_commitish /tmp/updated.json)" = "$GITHUB_SHA"
+          test "$(jq -r .draft /tmp/updated.json)" = true
           gh release upload "$tag" release-assets/* --clobber
-          gh release view "$tag" --json isDraft,url,assets
+          mkdir remote-assets
+          gh release download "$tag" --dir remote-assets --pattern '*'
+          diff -qr release-assets remote-assets
+          (cd remote-assets && sha256sum -c *.sha256)
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api --method PATCH "$endpoint" -F draft=false -F prerelease=false > /tmp/published.json
+          test "$(jq -r .draft /tmp/published.json)" = false
+          test "$(jq -r .tag_name /tmp/published.json)" = "$tag"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          jq '{html_url,tag_name,draft,target_commitish}' /tmp/published.json

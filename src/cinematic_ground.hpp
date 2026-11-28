@@ -13,11 +13,13 @@ template<class Cast,class OnScreen> bool findGround(const Actor& actor,Vec3 eye,
  unsigned budget=120;
  auto ray=[&](Vec3 a,Vec3 b,trace::Result& hit){if(!budget)return false;--budget;return cast(a,b,hit);};
  // Keep the existing bounded world-trace budget.
- // Try near candidates early so the previous 120-ray cap cannot starve them
- // after all eight distant candidates fail late in support/visibility checks.
- for(float radius:{52.f,0.f,104.f})for(float angle:offsets){
-  if(radius==0.f&&angle!=0.f)continue;
+ // Try the preferred near-side panel first, then the actor's feet, then
+ // the remaining near and distant directions. Do not starve the center
+ // candidate when expensive support/visibility checks exhaust the budget.
+ for(unsigned candidate=0;candidate<17;++candidate){
   if(!budget)return false;
+  const float radius=candidate==1?0.f:candidate<9?52.f:104.f;
+  const float angle=offsets[candidate<2?0:candidate<9?candidate-1:candidate-9];
   const Vec3 side{preferred.right.x*std::cos(angle)-preferred.right.y*std::sin(angle),preferred.right.x*std::sin(angle)+preferred.right.y*std::cos(angle),0};
   const auto center=actor.center+side*radius;
   trace::Result hit;
