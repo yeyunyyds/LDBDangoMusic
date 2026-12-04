@@ -13,7 +13,7 @@ VERSION = '1.0.3'
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--variant', choices=['native-hud', 'netease-native', 'steam-sync', 'combined', 'auto-listening', 'visual-preview', 'menu-preview', 'folia-stage'], help='Name a preview package separately from stable installs')
+    parser.add_argument('--variant', choices=['native-hud', 'netease-native', 'steam-sync', 'combined', 'auto-listening', 'visual-preview', 'menu-preview', 'folia-stage', 'present-broker'], help='Name a preview package separately from stable installs')
     parser.add_argument('--output-dir', type=Path, default=ROOT / 'build/packages')
     args = parser.parse_args()
     dll = ROOT / 'build/L4D2DangoMusic.dll'
@@ -40,6 +40,8 @@ def main():
     notices = [('项目及参考代码声明', 'NOTICE.md'), ('GPL-3.0 许可全文', 'LICENSE'), ('nlohmann/json MIT 许可', 'vendor/JSON-LICENSE.MIT'), ('Bridge 原生菜单 MIT 许可', 'vendor/BRIDGE-LICENSE.MIT'), ('Dear ImGui MIT 许可', 'vendor/imgui/LICENSE.txt'), ('Desktop Lyric MIT 许可', 'vendor/DESKTOP-LYRIC-LICENSE.MIT'), ('网易云 elog 参考代码 MIT 许可', 'vendor/NETEASE-ELOG-LICENSE.MIT')]
     for title, file in notices:
         readme += f'\n\n## {title}\n\n' + (ROOT / file).read_text(encoding='utf-8')
+    if args.variant == 'present-broker':
+        readme += '\n\nPresent Broker V1 preview. Replace only the DLL to preserve your existing configuration. Use the matching Visual preview for shared transactions; standalone mode is supported.\n'
     config = (ROOT / 'config.example.json').read_bytes()
     if args.variant in ('netease-native', 'folia-stage'):
         defaults = json.loads(config)
