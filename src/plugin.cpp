@@ -34,6 +34,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "visual_presets.hpp"
 #include "lyrics_settings.hpp"
 #include "render_lifecycle.hpp"
+#include "runtime_demand.hpp"
 #include "lyric_lifecycle.hpp"
 #include "player_session.hpp"
 #include "sync/runtime.hpp"
@@ -558,35 +559,33 @@ struct DrawGuard {
 };
 // Same playback validity rules as PlaybackDisplay::select, without
 // mutating the render-thread display lifecycle or copying the timeline.
-struct PlaybackDemand {bool metadata=false,lyrics=false;};
-PlaybackDemand playbackDemand(const State& state,int64_t tick){
- const auto position=state.at(tick);
- const bool valid=state.connected&&state.playing&&!state.key.empty()&&position>=0&&position<state.duration;
- return {valid,valid&&!state.timeline.empty()};
-}
-struct SourceDemand {bool camera=false,automatic=false,manual=false,wall=false,roster=false,cinematic=false;};
-SourceDemand sourceDemand(){
- SourceDemand d;
+// Share a game-thread decision between the demand probe and frame listener.
+runtime_demand::Source sourceDemand(){
+ runtime_demand::Input i;
  const auto c=std::atomic_load(&settings);
  const auto follow=std::atomic_load(&followSettings);
- const bool preview=positionPreview.load(),wallPreview=wallPositionPreview.load(),followPreview=followPositionPreview.load();
- const bool sample=follow->sample&&c->enabled;
- const bool menu=nativeHud.isOpen();
- PlaybackDemand playback;
- if(c->enabled&&!resetDisplayRevision.load())playback=playbackDemand(*std::atomic_load(&snapshot),now());
- const bool followPixels=playback.lyrics||sample||followPreview;
- d.automatic=c->enabled&&c->autoFollow.enabled&&!c->autoFollow.rules.empty()&&followPixels;
- d.manual=follow->enabled&&follow->target.enabled&&(followPixels||menu);
- d.wall=source_walls::needsFrame(playback.lyrics,build::diagnostics&&c->wallDebug);
- d.roster=!syncResetRequested.load()&&c->sync.enabled&&c->sync.discover&&!c->demo&&c->musicSource<=1;
- d.cinematic=externalCameraTest.load()&&(c->cinematicStyle!=0||c->cinematicMixedMask!=0);
- const bool diagnostic=build::diagnostics&&(c->cameraDiagnostics||(c->enabled&&(c->debugOverlay||c->worldTestAnchor||c->wallDebug)));
- d.camera=d.automatic||d.manual||d.wall||d.roster||d.cinematic||externalCameraTest.load()||externalCameraActive.load()||
-   source_entities::enabled.load()||source_entities::browseRequested.load()||wallPreview||followPreview||
-   (c->worldLyrics&&(preview||(c->enabled&&(c->demo||playback.metadata))))||diagnostic;
- return d;
+ i.enabled=c->enabled;i.demo=c->demo;i.world=c->worldLyrics;
+ i.preview=positionPreview.load();i.wallPreview=wallPositionPreview.load();i.followPreview=followPositionPreview.load();
+ i.sample=follow->sample;i.menu=nativeHud.isOpen();
+ if(i.enabled&&!resetDisplayRevision.load()){
+  const auto playback=playbackAvailability(*std::atomic_load(&snapshot),now());
+  i.metadata=playback.metadata;i.lyrics=playback.lyrics;
+ }
+ i.autoConfigured=c->autoFollow.enabled&&!c->autoFollow.rules.empty();
+ i.manualConfigured=follow->enabled&&follow->target.enabled;
+ const auto& bridge=source_entities::gnomeBridge;
+ // Do not lose an explicitly locked gnome when its entity identity migrates.
+ i.continuity=i.enabled&&bridge.armed&&bridge.source==follow->target.handle&&bridge.epoch==follow->target.epoch;
+ i.wall=source_walls::needsFrame(i.lyrics,build::diagnostics&&c->wallDebug);
+ i.roster=!syncResetRequested.load()&&c->sync.enabled&&c->sync.discover&&!c->demo&&c->musicSource<=1;
+ i.cinematic=externalCameraTest.load()&&(c->cinematicStyle!=0||c->cinematicMixedMask!=0);
+ i.external=externalCameraTest.load()||externalCameraActive.load();
+ i.inventory=source_entities::enabled.load()||source_entities::browseRequested.load();
+ i.diagnostic=build::diagnostics&&(c->cameraDiagnostics||(i.enabled&&(c->debugOverlay||c->worldTestAnchor||c->wallDebug)));
+ return runtime_demand::select(i);
 }
-bool cameraCaptureNeeded(){return sourceDemand().camera;}
+thread_local runtime_demand::Source frameDemand;
+bool cameraCaptureNeeded(){frameDemand=sourceDemand();return frameDemand.camera;}
 struct RenderPlan {
  bool preview=false,wallMode=false,showNotice=false;
  unsigned path=0;
@@ -713,19 +712,21 @@ void releasePresentationBackup(){presentationBackup.release();}
 // released its resources. Settings/preview/notice/playback changes wake it.
 thread_local bool renderIdle=false;
 bool canSkipIdleRender(){
- if(!renderIdle||displayResetRequested.load()||resetDisplayRevision.load()||
-    positionPreview.load()||wallPositionPreview.load()||followPositionPreview.load()||nativeHud.isOpen())return false;
- const auto c=std::atomic_load(&settings);
- if(c!=renderedSettings)return false;
- const auto follow=std::atomic_load(&followSettings);
- if(follow->revision!=lastFollowRevision)return false;
- const auto notice=std::atomic_load(&menuNotice);
- const auto tick=now();
- if(!notice->text.empty()&&uint64_t(tick)>=notice->tick&&uint64_t(tick)-notice->tick<2000)return false;
- if(!c->enabled)return true;
- if(c->demo||follow->sample||(source_walls::enabled.load()&&!c->wallLiveLyrics)||
-    (build::diagnostics&&(c->cameraDiagnostics||c->debugOverlay||c->worldTestAnchor||c->wallDebug)))return false;
- return !playbackDemand(*std::atomic_load(&snapshot),tick).metadata;
+ if(!renderIdle)return false;
+ runtime_demand::IdleInput i;i.previouslyIdle=true;
+ i.resetPending=displayResetRequested.load()||resetDisplayRevision.load();
+ i.preview=positionPreview.load()||wallPositionPreview.load()||followPositionPreview.load();i.menu=nativeHud.isOpen();
+ if(i.resetPending||i.preview||i.menu)return false;
+ const auto c=std::atomic_load(&settings);i.settingsChanged=c!=renderedSettings;
+ if(i.settingsChanged)return false;
+ const auto follow=std::atomic_load(&followSettings);i.followChanged=c->enabled&&follow->revision!=lastFollowRevision;
+ const auto notice=std::atomic_load(&menuNotice);const auto tick=now();
+ i.notice=!notice->text.empty()&&uint64_t(tick)>=notice->tick&&uint64_t(tick)-notice->tick<2000;
+ i.enabled=c->enabled;i.demo=c->demo;i.sample=follow->sample;
+ i.fixedWall=source_walls::enabled.load()&&!c->wallLiveLyrics;
+ i.diagnostic=build::diagnostics&&(c->cameraDiagnostics||c->debugOverlay||c->worldTestAnchor||c->wallDebug);
+ if(i.enabled)i.metadata=playbackAvailability(*std::atomic_load(&snapshot),tick).metadata;
+ return runtime_demand::skipPresent(i);
 }
 template<class Present> HRESULT paintAndPresent(IDirect3DDevice9* device,IDirect3DSwapChain9* chain,Present present){
  lifetime::Guard guard;if(!guard)return present();
@@ -1502,7 +1503,7 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
 }
 void captureSourceFeatures(const GameCameraFrame& frame){
  lifetime::Guard guard;if(!guard)return;
- const auto demand=sourceDemand();
+ const auto demand=source_camera::captureState.load()==6?sourceDemand():frameDemand;
  source_entities::cinematicRequested=demand.cinematic;source_roster::enabled=demand.roster;source_roster::capture(frame);
  auto config=std::atomic_load(&settings);const bool automatic=demand.automatic;source_entities::autoRequested=automatic;
  CameraPose view;static std::shared_ptr<const Config> previousConfig;static uint64_t previousTick=0;static uint32_t previousEpoch=0;static inventory::FollowRequest cached;
