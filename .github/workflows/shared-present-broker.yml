@@ -1,0 +1,57 @@
+name: Shared Present Broker preview
+on:
+  push:
+    branches: ['refactor/shared-present-broker']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Windows x86 compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-i686-posix
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Regression tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: bash scripts/test.sh
+      - name: Build Windows x86 plugin
+        env:
+          DANGO_CXX: i686-w64-mingw32-g++-posix
+        run: bash scripts/build-mingw.sh
+      - name: Package preview
+        run: |
+          python3 scripts/package.py --variant present-broker
+          (cd build/packages && sha256sum -c *.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DangoMusic-present-broker-preview
+          path: build/packages/
+          if-no-files-found: error
+      - name: Build native Broker smoke fixtures
+        run: bash scripts/build-present-broker-smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: broker-native-smoke
+          path: build/broker-smoke/
+          if-no-files-found: error
+  native-smoke:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: broker-native-smoke
+          path: broker-smoke
+      - name: Verify both host orders using x86 DLLs
+        shell: pwsh
+        working-directory: broker-smoke
+        run: |
+          .\present-broker-smoke.exe visual
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\present-broker-smoke.exe dango
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
