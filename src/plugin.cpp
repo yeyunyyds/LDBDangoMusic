@@ -17,6 +17,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include <chrono>
 #include <process.h>
 #include "plugin_lifetime.hpp"
+#include "present_broker/runtime.hpp"
 #include <mutex>
 #include <condition_variable>
 #include <fstream>
@@ -554,8 +555,20 @@ struct DrawGuard {
  IDirect3DDevice9* dev; IDirect3DStateBlock9* block=nullptr;
  IDirect3DSurface9 *target=nullptr,*depth=nullptr;
  IDirect3DSurface9* extra[3]={nullptr,nullptr,nullptr};unsigned extraCount=0;bool captured=false;bool scene=false;
- explicit DrawGuard(IDirect3DDevice9* d):dev(d){}
- ~DrawGuard(){if(scene)dev->EndScene();if(block){if(captured){dev->SetDepthStencilSurface(nullptr);if(target)dev->SetRenderTarget(0,target);for(unsigned i=0;i<extraCount;++i)dev->SetRenderTarget(i+1,extra[i]);dev->SetDepthStencilSurface(depth);}block->Apply();}for(auto* surface:extra)if(surface)surface->Release();if(target)target->Release();if(depth)depth->Release();}
+ HRESULT& restored;D3DVIEWPORT9 viewport{};
+ explicit DrawGuard(IDirect3DDevice9* d,HRESULT& status):dev(d),restored(status){}
+ void check(HRESULT hr) noexcept{if(FAILED(hr)&&SUCCEEDED(restored))restored=hr;}
+ ~DrawGuard(){
+  if(scene)check(dev->EndScene());
+  if(block&&captured){
+   check(dev->SetDepthStencilSurface(nullptr));
+   for(unsigned i=0;i<extraCount;++i)check(dev->SetRenderTarget(i+1,nullptr));
+   check(dev->SetRenderTarget(0,target));
+   for(unsigned i=0;i<extraCount;++i)check(dev->SetRenderTarget(i+1,extra[i]));
+   check(dev->SetDepthStencilSurface(depth));check(block->Apply());check(dev->SetViewport(&viewport));
+  }
+  for(auto* surface:extra)if(surface)surface->Release();if(target)target->Release();if(depth)depth->Release();
+ }
 };
 // Same playback validity rules as PlaybackDisplay::select, without
 // mutating the render-thread display lifecycle or copying the timeline.
@@ -623,20 +636,22 @@ bool prepareRender(IDirect3DDevice9* dev,const PresentInfo* present,RenderPlan& 
     (build::diagnostics&&(cfg.debugOverlay||cfg.worldTestAnchor||cfg.wallDebug))));
  }catch(...){if(logger)logger(LDB_HOST_LOG_ERROR,"Lyric render preparation failed");return false;}
 }
-void render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* back,const D3DSURFACE_DESC& desc){
+HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* back,const D3DSURFACE_DESC& desc){
  const auto& state=plan.state;const auto& display=plan.display;const auto& notice=plan.notice;const auto& followState=plan.followState;
  const bool preview=plan.preview,wallMode=plan.wallMode,showNotice=plan.showNotice;
  const auto path=plan.path;const auto at=plan.at;const auto position=plan.position;
- try {std::string text=at<0?state->message:state->timeline[at].text;
- DrawGuard guard(dev);auto& target=guard.target;auto& depth=guard.depth;auto& block=guard.block;
- if(!renderResources.prepare(dev)||!checked(renderResources.block->Capture(),0,"CaptureStateBlock"))return;
+ HRESULT restoration=S_OK,result=E_FAIL;
+ try {result=[&]()->HRESULT {std::string text=at<0?state->message:state->timeline[at].text;
+ DrawGuard guard(dev,restoration);auto& target=guard.target;auto& depth=guard.depth;auto& block=guard.block;
+ if(!renderResources.prepare(dev)||!renderResources.block||!checked(renderResources.block->Capture(),0,"CaptureStateBlock"))return S_FALSE;
  block=renderResources.block;
- if(!checked(dev->GetRenderTarget(0,&target),1,"GetRenderTarget"))return;dev->GetDepthStencilSurface(&depth);
+ if(!back||!checked(dev->GetRenderTarget(0,&target),1,"GetRenderTarget")||!target||FAILED(dev->GetViewport(&guard.viewport)))return S_FALSE;
+ auto depthResult=dev->GetDepthStencilSurface(&depth);if(FAILED(depthResult)&&depthResult!=D3DERR_NOTFOUND)return S_FALSE;
  guard.extraCount=std::max(1u,std::min<unsigned>(renderResources.caps.NumSimultaneousRTs,4))-1;
- for(unsigned i=0;i<guard.extraCount;++i)dev->GetRenderTarget(i+1,&guard.extra[i]);guard.captured=true;
+ for(unsigned i=0;i<guard.extraCount;++i){auto hr=dev->GetRenderTarget(i+1,&guard.extra[i]);if(FAILED(hr)&&hr!=D3DERR_NOTFOUND)return S_FALSE;}guard.captured=true;
  // The supplied chain is borrowed. Only GetBackBuffer's returned reference is released.
- if(back){dev->SetDepthStencilSurface(nullptr);for(unsigned i=0;i<guard.extraCount;++i)dev->SetRenderTarget(i+1,nullptr);if(!checked(dev->SetRenderTarget(0,back),3,"SetRenderTarget"))return;D3DVIEWPORT9 vp{0,0,desc.Width,desc.Height,0,1};if(!checked(dev->SetViewport(&vp),10,"SetViewport"))return;
- if(checked(dev->BeginScene(),4,"BeginScene")){guard.scene=true;
+ if(back){if(FAILED(dev->SetDepthStencilSurface(nullptr)))return E_FAIL;for(unsigned i=0;i<guard.extraCount;++i)if(FAILED(dev->SetRenderTarget(i+1,nullptr)))return E_FAIL;if(!checked(dev->SetRenderTarget(0,back),3,"SetRenderTarget"))return E_FAIL;D3DVIEWPORT9 vp{0,0,desc.Width,desc.Height,0,1};if(!checked(dev->SetViewport(&vp),10,"SetViewport"))return E_FAIL;
+ if(!checked(dev->BeginScene(),4,"BeginScene"))return E_FAIL;{guard.scene=true;
  dev->SetVertexShader(nullptr);dev->SetPixelShader(nullptr);dev->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
  dev->SetRenderState(D3DRS_FILLMODE,D3DFILL_SOLID);dev->SetRenderState(D3DRS_ZENABLE,FALSE);dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);dev->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);dev->SetRenderState(D3DRS_LIGHTING,FALSE);dev->SetRenderState(D3DRS_FOGENABLE,FALSE);dev->SetRenderState(D3DRS_STENCILENABLE,FALSE);dev->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);dev->SetRenderState(D3DRS_ALPHATESTENABLE,FALSE);dev->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);dev->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);dev->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);dev->SetRenderState(D3DRS_BLENDOP,D3DBLENDOP_ADD);dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,FALSE);dev->SetRenderState(D3DRS_COLORWRITEENABLE,15);dev->SetRenderState(D3DRS_SRGBWRITEENABLE,FALSE);
  for(auto stage:{D3DTSS_COLOROP,D3DTSS_ALPHAOP})dev->SetTextureStageState(0,stage,D3DTOP_MODULATE);
@@ -679,10 +694,11 @@ void render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* back
  if(!preview&&!cinematicRoute&&display.lyrics){if(!worldDrawn&&!worldPeakEntries.empty()){worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);peakFrame(dev,*state,-1,lyricPosition(position,cfg.demo?0:cfg.offset),lastWorldMode,gameFrame,pose,float(desc.Width),float(desc.Height),nullptr,1,true);}if(route!=1&&!wallTextState.texts.empty())drawWallExperiment(dev,gameFrame,float(desc.Width),float(desc.Height),*state,display,at,true);}
  if(showNotice&&!nativeHud.isOpen()){auto im=image(dev,notice->text);float scale=std::min(.65f,desc.Width*.8f/std::max(im.width,1));draw(dev,im,(desc.Width-im.width*scale)*.5f,desc.Height*.88f,scale,1,0x99ffcc);}
  nativeHud.frame(dev,float(desc.Width),float(desc.Height));
- dev->EndScene();guard.scene=false;}
+ auto endResult=dev->EndScene();guard.scene=false;if(FAILED(endResult))return endResult;}
  }
 
- }catch(...){if(logger)logger(LDB_HOST_LOG_ERROR,"Lyric render failed");}
+ return S_OK;}();}catch(...){if(logger)logger(LDB_HOST_LOG_ERROR,"Lyric render failed");result=E_FAIL;}
+ return FAILED(restoration)?restoration:result;
 }
 bool load(const std::filesystem::path& pluginDirectory){try{directory=pluginDirectory/L"L4D2DangoMusic";auto path=directory/L"config.json";
  if(std::filesystem::exists(path)){std::ifstream f(path);cfg=decodeConfig(nlohmann::json::parse(f));}
@@ -691,23 +707,12 @@ bool load(const std::filesystem::path& pluginDirectory){try{directory=pluginDire
  note("L4D2DangoMusic 1.0.3 config="+path.u8string()+" mode="+(cfg.demo?"DEMO":"BLF/LX")+" port="+std::to_string(cfg.port)+" offsetMs="+std::to_string(cfg.offset)+" displayMode="+cfg.mode);
  note("Steam sync fix1: in-game SteamClient user/pipe lifecycle probes disabled");
  if(stopping.load())return FALSE;worker=reinterpret_cast<HANDLE>(_beginthreadex(nullptr,0,&musicWorkerMain,nullptr,0,nullptr));if(!worker){note("Music worker start failed");return FALSE;}return TRUE;}catch(const std::exception& e){if(logger)logger(LDB_HOST_LOG_ERROR,e.what());return FALSE;}catch(...){return FALSE;}}
-void releasePresentationBackup();
-void WINAPI created(IDirect3DDevice9*){renderResources.release();nativeHud.release();wallTextState.reset();++deviceGeneration;releasePresentationBackup();anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();reportedErrors=0;drewPixels=false;note("L4D2DangoMusic device lifecycle: created/destroyed; textures cleared");}
-void WINAPI beforeReset(IDirect3DDevice9*,const D3DPRESENT_PARAMETERS*,BOOL){renderResources.release();nativeHud.beforeReset();wallTextState.reset();releasePresentationBackup();anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();}
+void WINAPI created(IDirect3DDevice9*){renderResources.release();nativeHud.release();wallTextState.reset();++deviceGeneration;anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();reportedErrors=0;drewPixels=false;note("L4D2DangoMusic device lifecycle: created/destroyed; textures cleared");}
+void WINAPI beforeReset(IDirect3DDevice9*,const D3DPRESENT_PARAMETERS*,BOOL){renderResources.release();nativeHud.beforeReset();wallTextState.reset();anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();}
 void WINAPI afterReset(IDirect3DDevice9*,HRESULT hr,BOOL){nativeHud.afterReset(hr);++deviceGeneration;reportedErrors=0;checked(hr,5,"Reset");note("L4D2DangoMusic Reset completed; textures will rebuild");}
-void WINAPI shutdown(){renderResources.release();nativeHud.shutdown();source_camera::frameListener=nullptr;source_walls::stop();source_entities::enabled=false;source_entities::browseRequested=false;source_entities::autoRequested=false;std::atomic_store(&source_entities::automaticRequest,std::make_shared<const inventory::FollowRequest>());std::atomic_store(&source_entities::followRequest,std::make_shared<const inventory::FollowRequest>());releasePresentationBackup();clear();}
+void WINAPI shutdown(){renderResources.release();nativeHud.shutdown();source_camera::frameListener=nullptr;source_walls::stop();source_entities::enabled=false;source_entities::browseRequested=false;source_entities::autoRequested=false;std::atomic_store(&source_entities::automaticRequest,std::make_shared<const inventory::FollowRequest>());std::atomic_store(&source_entities::followRequest,std::make_shared<const inventory::FollowRequest>());clear();}
 }
 namespace {
-struct PresentationBackup {
- IDirect3DSurface9* clean=nullptr;IDirect3DDevice9* owner=nullptr;D3DSURFACE_DESC description{};
- void release(){if(clean)clean->Release();clean=nullptr;owner=nullptr;}
- bool prepare(IDirect3DDevice9* device,const D3DSURFACE_DESC& desc){
- if(clean&&(owner!=device||description.Width!=desc.Width||description.Height!=desc.Height||description.Format!=desc.Format||description.MultiSampleType!=desc.MultiSampleType||description.MultiSampleQuality!=desc.MultiSampleQuality))release();
- if(!clean){if(!checked(device->CreateRenderTarget(desc.Width,desc.Height,desc.Format,desc.MultiSampleType,desc.MultiSampleQuality,FALSE,&clean,nullptr),11,"Create pristine backbuffer backup"))return false;owner=device;description=desc;}return true;
- }
-};
-PresentationBackup presentationBackup;
-void releasePresentationBackup(){presentationBackup.release();}
 // Skip only after full preparation has observed the inactive edge and
 // released its resources. Settings/preview/notice/playback changes wake it.
 thread_local bool renderIdle=false;
@@ -728,53 +733,37 @@ bool canSkipIdleRender(){
  if(i.enabled)i.metadata=playbackAvailability(*std::atomic_load(&snapshot),tick).metadata;
  return runtime_demand::skipPresent(i);
 }
-template<class Present> HRESULT paintAndPresent(IDirect3DDevice9* device,IDirect3DSwapChain9* chain,Present present){
- lifetime::Guard guard;if(!guard)return present();
- nativeHud.pollHotkey(device);
- if(canSkipIdleRender())return present();
- IDirect3DSurface9* back=nullptr;D3DSURFACE_DESC desc{};PresentInfo info{chain!=nullptr,chain};
- RenderPlan plan;
- auto capture=[&](){if(!prepareRender(device,&info,plan)){presentationBackup.release();renderResources.release();renderIdle=true;return false;}
- renderIdle=false;
- HRESULT result=chain?chain->GetBackBuffer(0,D3DBACKBUFFER_TYPE_MONO,&back):device->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back);
- if(!checked(result,12,"Acquire presented backbuffer"))return false;
- if(!checked(back->GetDesc(&desc),13,"Describe presented backbuffer")||!presentationBackup.prepare(device,desc))return false;
- return checked(device->StretchRect(back,nullptr,presentationBackup.clean,nullptr,D3DTEXF_NONE),14,"Capture pristine backbuffer");};
- auto restore=[&](){if(!checked(device->StretchRect(presentationBackup.clean,nullptr,back,nullptr,D3DTEXF_NONE),15,"Restore pristine backbuffer"))++restoreErrors;};
- HRESULT result=E_FAIL;try{result=overlayTransaction(capture,[&](){render(device,plan,back,desc);++presentationCount;},present,restore);}catch(...){note("Presentation transaction failed");if(back)back->Release();throw;}
- if(back)back->Release();return result;
+l4npresent::Endpoint presentEndpoint;
+thread_local std::optional<RenderPlan> preparedPlan;
+BOOL WINAPI presentEnter(void*) noexcept {
+ if(lifetime::closing.load())return FALSE;
+ lifetime::callbacks.fetch_add(1);
+ if(lifetime::closing.load()){lifetime::callbacks.fetch_sub(1);return FALSE;}return TRUE;
 }
-struct Patch {void** slot;void* original;void* replacement;};
-std::array<Patch,64> patches{};std::atomic<size_t> patchCount{0};SRWLOCK patchLock=SRWLOCK_INIT;std::filesystem::path pluginDirectory;
+void WINAPI presentLeave(void*) noexcept {lifetime::callbacks.fetch_sub(1);}
+HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
+ nativeHud.pollHotkey(frame->device);
+ if(canSkipIdleRender())return S_FALSE;
+ preparedPlan.emplace();PresentInfo info{frame->path==l4npresent::ChainPresent,frame->chain};
+ if(!prepareRender(frame->device,&info,*preparedPlan)){renderResources.release();renderIdle=true;return S_FALSE;}
+ renderIdle=false;return S_OK;
+}
+HRESULT WINAPI presentDraw(void*,const l4npresent::Draw* draw){
+ if(!preparedPlan)return E_FAIL;
+ auto hr=render(draw->frame.device,*preparedPlan,draw->back,draw->desc);
+ if(hr==S_OK)++presentationCount;else if(FAILED(hr))++restoreErrors;return hr;
+}
+void WINAPI presentFinish(void*) noexcept {preparedPlan.reset();}
+HRESULT WINAPI presentCreated(void*,IDirect3DDevice9* d){cfg=*std::atomic_load(&settings);created(d);renderIdle=false;return S_OK;}
+HRESULT WINAPI presentBeforeReset(void*,IDirect3DDevice9* d,const D3DPRESENT_PARAMETERS* p,BOOL ex){beforeReset(d,p,ex);return S_OK;}
+HRESULT WINAPI presentAfterReset(void*,IDirect3DDevice9* d,HRESULT hr,BOOL ex){afterReset(d,hr,ex);renderIdle=false;return S_OK;}
+bool disconnectPresent(){
+ const auto deadline=GetTickCount64()+1000;
+ do{auto hr=presentEndpoint.disconnect();if(SUCCEEDED(hr))return true;if(hr!=E_PENDING||l4npresent::dispatchDepth)return false;Sleep(1);}while(GetTickCount64()<deadline);
+ return false;
+}
+std::filesystem::path pluginDirectory;
 void fileLog(int,const char* message){std::error_code error;auto dataDirectory=pluginDirectory/L"L4D2DangoMusic";std::filesystem::create_directories(dataDirectory,error);if(error)return;std::ofstream file(dataDirectory/L"L4D2DangoMusic.log",std::ios::app);file<<"L4D2DangoMusic 1.0.3 "<<message<<'\n';}
-bool patch(void** table,size_t slot,void* replacement){
- lifetime::Guard guard;if(!guard)return false;
- if(!TryAcquireSRWLockExclusive(&patchLock))return false;auto count=patchCount.load(std::memory_order_acquire);
- for(size_t i=0;i<count;++i)if(patches[i].slot==table+slot){bool same=patches[i].replacement==replacement;ReleaseSRWLockExclusive(&patchLock);return same;}
- if(count>=patches.size()){ReleaseSRWLockExclusive(&patchLock);return false;}
- DWORD old=0;if(!VirtualProtect(table+slot,sizeof(void*),PAGE_READWRITE,&old)){ReleaseSRWLockExclusive(&patchLock);return false;}
- void* before=table[slot];patches[count]={table+slot,before,replacement};patchCount.store(count+1,std::memory_order_release);
- void* actual=InterlockedCompareExchangePointer(table+slot,replacement,before);DWORD ignored=0;VirtualProtect(table+slot,sizeof(void*),old,&ignored);
- if(actual!=before)patchCount.store(count,std::memory_order_release);ReleaseSRWLockExclusive(&patchLock);return actual==before;
-}
-void* original(void* object,size_t slot){auto table=*reinterpret_cast<void***>(object);auto count=patchCount.load(std::memory_order_acquire);for(size_t i=0;i<count;++i)if(patches[i].slot==table+slot)return patches[i].original;return nullptr;}
-thread_local unsigned presentDepth=0;
-HRESULT WINAPI devicePresent(IDirect3DDevice9* device,const RECT* source,const RECT* target,HWND window,const RGNDATA* dirty){
- auto fn=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9*,const RECT*,const RECT*,HWND,const RGNDATA*)>(original(device,17));
- ++presentDepth;auto hr=presentDepth==1?paintAndPresent(device,nullptr,[&](){return fn(device,source,target,window,dirty);}):fn(device,source,target,window,dirty);--presentDepth;return hr;
-}
-HRESULT WINAPI chainPresent(IDirect3DSwapChain9* chain,const RECT* source,const RECT* target,HWND window,const RGNDATA* dirty,DWORD flags){
- auto fn=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DSwapChain9*,const RECT*,const RECT*,HWND,const RGNDATA*,DWORD)>(original(chain,3));
- ++presentDepth;HRESULT hr;
- IDirect3DDevice9* device=nullptr;if(presentDepth==1&&SUCCEEDED(chain->GetDevice(&device))&&device){hr=paintAndPresent(device,chain,[&](){return fn(chain,source,target,window,dirty,flags);});device->Release();}
- else hr=fn(chain,source,target,window,dirty,flags);--presentDepth;return hr;
-}
-void hookChain(IDirect3DSwapChain9* chain){if(chain&&(*reinterpret_cast<void***>(chain))[3]!=reinterpret_cast<void*>(&chainPresent)&&patch(*reinterpret_cast<void***>(chain),3,reinterpret_cast<void*>(&chainPresent)))note("SwapChain Present attached");}
-HRESULT WINAPI getChain(IDirect3DDevice9* device,UINT index,IDirect3DSwapChain9** chain){auto fn=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9*,UINT,IDirect3DSwapChain9**)>(original(device,14));auto hr=fn(device,index,chain);if(SUCCEEDED(hr)&&chain&&*chain)hookChain(*chain);return hr;}
-HRESULT WINAPI addChain(IDirect3DDevice9* device,D3DPRESENT_PARAMETERS* params,IDirect3DSwapChain9** chain){auto fn=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9*,D3DPRESENT_PARAMETERS*,IDirect3DSwapChain9**)>(original(device,13));auto hr=fn(device,params,chain);if(SUCCEEDED(hr)&&chain&&*chain)hookChain(*chain);return hr;}
-HRESULT WINAPI resetDevice(IDirect3DDevice9* device,D3DPRESENT_PARAMETERS* params){auto fn=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9*,D3DPRESENT_PARAMETERS*)>(original(device,16));lifetime::Guard guard;if(!guard)return fn(device,params);beforeReset(device,params,FALSE);auto hr=fn(device,params);afterReset(device,hr,FALSE);if(SUCCEEDED(hr)){IDirect3DSwapChain9* chain=nullptr;if(SUCCEEDED(device->GetSwapChain(0,&chain))){hookChain(chain);chain->Release();}}return hr;}
-HRESULT WINAPI presentEx(IDirect3DDevice9Ex* device,const RECT* source,const RECT* target,HWND window,const RGNDATA* dirty,DWORD flags){auto fn=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9Ex*,const RECT*,const RECT*,HWND,const RGNDATA*,DWORD)>(original(device,121));++presentDepth;auto hr=presentDepth==1?paintAndPresent(device,nullptr,[&](){return fn(device,source,target,window,dirty,flags);}):fn(device,source,target,window,dirty,flags);--presentDepth;return hr;}
-HRESULT WINAPI resetEx(IDirect3DDevice9Ex* device,D3DPRESENT_PARAMETERS* params,D3DDISPLAYMODEEX* mode){auto fn=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9Ex*,D3DPRESENT_PARAMETERS*,D3DDISPLAYMODEEX*)>(original(device,132));lifetime::Guard guard;if(!guard)return fn(device,params,mode);beforeReset(device,params,TRUE);auto hr=fn(device,params,mode);afterReset(device,hr,TRUE);return hr;}
 std::string menuText;
 const char* menuAction(void*);
 std::string escaped(std::string s){std::string out;for(char c:s){if(c=='"'||c=='\\')out+='\\';if(c!='\r'&&c!='\n')out+=c;}return out;}
@@ -1530,8 +1519,11 @@ public:
  started=load(pluginDirectory);if(!started){CloseHandle(renderOwner);renderOwner=nullptr;}source_camera::logger=note;if(started){source_camera::frameListener=captureSourceFeatures;source_camera::captureDemand=cameraCaptureNeeded;source_camera::shutdownListener=shutdownFromEngine;}}
  void OnModuleLoaded(const char* name,std::uintptr_t handle)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!name)return;std::string n(name);if(n=="client"||n=="client.dll")source_camera::clientModule=reinterpret_cast<HMODULE>(handle);if(n=="engine"||n=="engine.dll")source_camera::engineModule=reinterpret_cast<HMODULE>(handle);source_camera::connect();}
  void OnGameLaunch()override{lifetime::Guard guard;if(!guard)return;start();if(!started)return;if(!source_camera::clientModule)source_camera::clientModule=GetModuleHandleW(L"client.dll");if(!source_camera::engineModule)source_camera::engineModule=GetModuleHandleW(L"engine.dll");source_camera::connect();}
- void OnD3DDeviceCreated(void* pointer,bool)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!pointer)return;auto device=static_cast<IDirect3DDevice9*>(pointer);auto table=*reinterpret_cast<void***>(device);
- cfg=*std::atomic_load(&settings);created(device);patch(table,17,reinterpret_cast<void*>(&devicePresent));patch(table,16,reinterpret_cast<void*>(&resetDevice));patch(table,14,reinterpret_cast<void*>(&getChain));patch(table,13,reinterpret_cast<void*>(&addChain));IDirect3DSwapChain9* chain=nullptr;if(SUCCEEDED(device->GetSwapChain(0,&chain))&&chain){hookChain(chain);chain->Release();}IDirect3DDevice9Ex* ex=nullptr;if(SUCCEEDED(device->QueryInterface(__uuidof(IDirect3DDevice9Ex),reinterpret_cast<void**>(&ex)))&&ex){auto et=*reinterpret_cast<void***>(ex);patch(et,121,reinterpret_cast<void*>(&presentEx));patch(et,132,reinterpret_cast<void*>(&resetEx));ex->Release();}note("x86 Client D3D9 callbacks installed; no Host plugin required");}
+ void OnD3DDeviceCreated(void* pointer,bool)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!pointer)return;
+ const l4npresent::Client client{sizeof(l4npresent::Client),l4npresent::Version,l4npresent::Dango,nullptr,&presentEnter,&presentLeave,&presentPrepare,&presentDraw,&presentFinish,&presentCreated,&presentBeforeReset,&presentAfterReset};
+ auto hr=presentEndpoint.connect(client,static_cast<IDirect3DDevice9*>(pointer));
+ if(SUCCEEDED(hr))note(presentEndpoint.host?"Present Broker V1: HOST DangoMusic":"Present Broker V1: CLIENT DangoMusic");
+ else note("Present Broker V1: DangoMusic attach failed, no competing hook installed");}
  // L4N's destructor path may be under Loader Lock. No waits, locks,
  // resource releases, cross-DLL calls, or worker destruction here.
  void requestStop() noexcept {lifetime::requestStop();stopping=true;externalCameraTest=false;externalCameraActive=false;source_camera::frameListener=nullptr;}
@@ -1542,9 +1534,8 @@ public:
   const auto deadline=GetTickCount64()+1000;
   while(lifetime::callbacks.load()&&GetTickCount64()<deadline)Sleep(1);
   if(lifetime::callbacks.load()){note("DangoMusic shutdown deferred: callbacks in flight; module retained");stopStarted=false;return;}
+  if(!disconnectPresent()){note("DangoMusic shutdown deferred: Present Broker transaction active");stopStarted=false;return;}
   stopExternalCameraTest();source_camera::shutdownListener=nullptr;source_camera::stop();if(started){shutdown();started=false;}
-  for(size_t i=patchCount.load();i>0;--i){auto& p=patches[i-1];if(!source_camera::readable(p.slot,sizeof(void*)))continue;DWORD old=0;if(VirtualProtect(p.slot,sizeof(void*),PAGE_READWRITE,&old)){InterlockedCompareExchangePointer(p.slot,p.original,p.replacement);DWORD ignored=0;VirtualProtect(p.slot,sizeof(void*),old,&ignored);}}
-  // Retain original targets: another plugin may still chain our pinned thunk.
   if(renderOwner){CloseHandle(renderOwner);renderOwner=nullptr;}
   note("DangoMusic shutdown complete");
  }
