@@ -98,3 +98,7 @@ python3 tests/test_visual_presets.py
 python3 scripts/generate_factory_defaults.py --check
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc -Ivendor tests/menu_navigation_test.cpp -o build/menu_navigation_test
 ./build/menu_navigation_test
+
+# Game-thread and Present idle-demand policy.
+g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/runtime_demand_test.cpp -o build/runtime_demand_test
+./build/runtime_demand_test
