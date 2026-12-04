@@ -585,7 +585,7 @@ runtime_demand::Source sourceDemand(){
  return runtime_demand::select(i);
 }
 thread_local runtime_demand::Source frameDemand;
-bool cameraCaptureNeeded(){frameDemand=sourceDemand();return frameDemand.camera;}
+bool cameraCaptureNeeded(){lifetime::Guard guard;if(!guard){frameDemand={};return false;}frameDemand=sourceDemand();return frameDemand.camera;}
 struct RenderPlan {
  bool preview=false,wallMode=false,showNotice=false;
  unsigned path=0;
