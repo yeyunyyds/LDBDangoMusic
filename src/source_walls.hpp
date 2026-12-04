@@ -69,6 +69,13 @@ inline bool cast(Vec3 start,Vec3 end,trace::Result& output){
  if(!castWorld(traceObject,start,end,output)){faulted=true;status("Trace result validation failed; toggle experiment off/on to retry");return false;}
  if(state.traces==1)log("First TraceRay result passed validation; fraction="+std::to_string(output.fraction));return true;
 }
+// Game-thread demand: preserve manual F8 placement, scheduled placement,
+// retained panels, fixed content, and one-shot configuration cleanup.
+inline bool needsFrame(bool lyrics,bool diagnostics){
+ if(!enabled.load())return wasEnabled;
+ const auto o=std::atomic_load(&options);
+ return !o->live||lyrics||diagnostics||resetRequested.load()||clearRequested.load()||placeAt.load()!=0||!scene.items.empty()||held||(GetAsyncKeyState(VK_F8)&0x8000)!=0;
+}
 // Only invoked by the Source View_Render callback after its original function.
 // Menu and Present callbacks merely publish requests / read immutable snapshots.
 inline void onFrame(const GameCameraFrame& camera){
