@@ -67,6 +67,7 @@ struct PresentInfo {bool is_swapchain_present=false;IDirect3DSwapChain9* swap_ch
 namespace {
 using namespace dango;
 void captureSourceFeatures(const GameCameraFrame& frame);
+bool cameraCaptureNeeded();
 void stopExternalCameraTest();
 void startExternalCameraTest();
 void tickExternalCameraTest(const GameCameraFrame& frame);
@@ -555,6 +556,37 @@ struct DrawGuard {
  explicit DrawGuard(IDirect3DDevice9* d):dev(d){}
  ~DrawGuard(){if(scene)dev->EndScene();if(block){if(captured){dev->SetDepthStencilSurface(nullptr);if(target)dev->SetRenderTarget(0,target);for(unsigned i=0;i<extraCount;++i)dev->SetRenderTarget(i+1,extra[i]);dev->SetDepthStencilSurface(depth);}block->Apply();}for(auto* surface:extra)if(surface)surface->Release();if(target)target->Release();if(depth)depth->Release();}
 };
+// Same playback validity rules as PlaybackDisplay::select, without
+// mutating the render-thread display lifecycle or copying the timeline.
+struct PlaybackDemand {bool metadata=false,lyrics=false;};
+PlaybackDemand playbackDemand(const State& state,int64_t tick){
+ const auto position=state.at(tick);
+ const bool valid=state.connected&&state.playing&&!state.key.empty()&&position>=0&&position<state.duration;
+ return {valid,valid&&!state.timeline.empty()};
+}
+struct SourceDemand {bool camera=false,automatic=false,manual=false,wall=false,roster=false,cinematic=false;};
+SourceDemand sourceDemand(){
+ SourceDemand d;
+ const auto c=std::atomic_load(&settings);
+ const auto follow=std::atomic_load(&followSettings);
+ const bool preview=positionPreview.load(),wallPreview=wallPositionPreview.load(),followPreview=followPositionPreview.load();
+ const bool sample=follow->sample&&c->enabled;
+ const bool menu=nativeHud.isOpen();
+ PlaybackDemand playback;
+ if(c->enabled&&!resetDisplayRevision.load())playback=playbackDemand(*std::atomic_load(&snapshot),now());
+ const bool followPixels=playback.lyrics||sample||followPreview;
+ d.automatic=c->enabled&&c->autoFollow.enabled&&!c->autoFollow.rules.empty()&&followPixels;
+ d.manual=follow->enabled&&follow->target.enabled&&(followPixels||menu);
+ d.wall=source_walls::needsFrame(playback.lyrics,build::diagnostics&&c->wallDebug);
+ d.roster=!syncResetRequested.load()&&c->sync.enabled&&c->sync.discover&&!c->demo&&c->musicSource<=1;
+ d.cinematic=externalCameraTest.load()&&(c->cinematicStyle!=0||c->cinematicMixedMask!=0);
+ const bool diagnostic=build::diagnostics&&(c->cameraDiagnostics||(c->enabled&&(c->debugOverlay||c->worldTestAnchor||c->wallDebug)));
+ d.camera=d.automatic||d.manual||d.wall||d.roster||d.cinematic||externalCameraTest.load()||externalCameraActive.load()||
+   source_entities::enabled.load()||source_entities::browseRequested.load()||wallPreview||followPreview||
+   (c->worldLyrics&&(preview||(c->enabled&&(c->demo||playback.metadata))))||diagnostic;
+ return d;
+}
+bool cameraCaptureNeeded(){return sourceDemand().camera;}
 struct RenderPlan {
  bool preview=false,wallMode=false,showNotice=false;
  unsigned path=0;
@@ -677,12 +709,32 @@ struct PresentationBackup {
 };
 PresentationBackup presentationBackup;
 void releasePresentationBackup(){presentationBackup.release();}
+// Skip only after full preparation has observed the inactive edge and
+// released its resources. Settings/preview/notice/playback changes wake it.
+thread_local bool renderIdle=false;
+bool canSkipIdleRender(){
+ if(!renderIdle||displayResetRequested.load()||resetDisplayRevision.load()||
+    positionPreview.load()||wallPositionPreview.load()||followPositionPreview.load()||nativeHud.isOpen())return false;
+ const auto c=std::atomic_load(&settings);
+ if(c!=renderedSettings)return false;
+ const auto follow=std::atomic_load(&followSettings);
+ if(follow->revision!=lastFollowRevision)return false;
+ const auto notice=std::atomic_load(&menuNotice);
+ const auto tick=now();
+ if(!notice->text.empty()&&uint64_t(tick)>=notice->tick&&uint64_t(tick)-notice->tick<2000)return false;
+ if(!c->enabled)return true;
+ if(c->demo||follow->sample||(source_walls::enabled.load()&&!c->wallLiveLyrics)||
+    (build::diagnostics&&(c->cameraDiagnostics||c->debugOverlay||c->worldTestAnchor||c->wallDebug)))return false;
+ return !playbackDemand(*std::atomic_load(&snapshot),tick).metadata;
+}
 template<class Present> HRESULT paintAndPresent(IDirect3DDevice9* device,IDirect3DSwapChain9* chain,Present present){
  lifetime::Guard guard;if(!guard)return present();
  nativeHud.pollHotkey(device);
+ if(canSkipIdleRender())return present();
  IDirect3DSurface9* back=nullptr;D3DSURFACE_DESC desc{};PresentInfo info{chain!=nullptr,chain};
  RenderPlan plan;
- auto capture=[&](){if(!prepareRender(device,&info,plan)){presentationBackup.release();renderResources.release();return false;}
+ auto capture=[&](){if(!prepareRender(device,&info,plan)){presentationBackup.release();renderResources.release();renderIdle=true;return false;}
+ renderIdle=false;
  HRESULT result=chain?chain->GetBackBuffer(0,D3DBACKBUFFER_TYPE_MONO,&back):device->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back);
  if(!checked(result,12,"Acquire presented backbuffer"))return false;
  if(!checked(back->GetDesc(&desc),13,"Describe presented backbuffer")||!presentationBackup.prepare(device,desc))return false;
@@ -1450,14 +1502,14 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
 }
 void captureSourceFeatures(const GameCameraFrame& frame){
  lifetime::Guard guard;if(!guard)return;
- auto current=std::atomic_load(&settings);
- source_entities::cinematicRequested=externalCameraTest.load()&&(current->cinematicStyle!=0||current->cinematicMixedMask!=0);source_roster::enabled=!syncResetRequested.load()&&current->sync.enabled&&current->sync.discover&&!current->demo&&current->musicSource<=1;source_roster::capture(frame);
- auto config=std::atomic_load(&settings);bool automatic=config->enabled&&config->autoFollow.enabled&&!config->autoFollow.rules.empty();source_entities::autoRequested=automatic;
+ const auto demand=sourceDemand();
+ source_entities::cinematicRequested=demand.cinematic;source_roster::enabled=demand.roster;source_roster::capture(frame);
+ auto config=std::atomic_load(&settings);const bool automatic=demand.automatic;source_entities::autoRequested=automatic;
  CameraPose view;static std::shared_ptr<const Config> previousConfig;static uint64_t previousTick=0;static uint32_t previousEpoch=0;static inventory::FollowRequest cached;
  if(!automatic){cached={};previousConfig.reset();}else if(cameraPose(frame,view)){auto inventory=std::atomic_load(&source_entities::snapshot);if(previousConfig!=config||previousTick!=inventory->tick||previousEpoch!=frame.epoch){cached=autoSelector.choose(*inventory,config->autoFollow,view,frame.epoch,frame.tick);previousConfig=config;previousTick=inventory->tick;previousEpoch=frame.epoch;}if(frame.tick<inventory->tick||frame.tick-inventory->tick>600)cached={};}
  inventory::FollowRequest request=cached;
- auto old=std::atomic_load(&source_entities::automaticRequest);if(old->enabled!=request.enabled||old->handle!=request.handle||old->epoch!=request.epoch)std::atomic_store(&source_entities::automaticRequest,std::make_shared<const inventory::FollowRequest>(request));
- source_walls::onFrame(frame);source_entities::onFrame(frame);try{tickExternalCameraTest(frame);}catch(...){std::lock_guard<std::mutex> lock(externalCameraMutex);resetExternalCameraLocked(true,false);note("AFK camera suspended after a planning exception; feature remains enabled");}
+ auto old=std::atomic_load(&source_entities::automaticRequest);if(old->enabled!=request.enabled||old->handle!=request.handle||old->epoch!=request.epoch){std::atomic_store(&source_entities::automaticRequest,std::make_shared<const inventory::FollowRequest>(request));if(!request.enabled){source_entities::nextAutomatic=0;std::atomic_store(&source_entities::automaticSnapshot,std::make_shared<const inventory::Frame>());}}
+ if(demand.wall||(!frame.active&&source_camera::captureState.load()==6))source_walls::onFrame(frame);source_entities::onFrame(frame,demand.manual);try{tickExternalCameraTest(frame);}catch(...){std::lock_guard<std::mutex> lock(externalCameraMutex);resetExternalCameraLocked(true,false);note("AFK camera suspended after a planning exception; feature remains enabled");}
 }
 void shutdownFromEngine();
 class LyricsPlugin final:public IL4NPlugin {
@@ -1474,7 +1526,7 @@ public:
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
- started=load(pluginDirectory);if(!started){CloseHandle(renderOwner);renderOwner=nullptr;}source_camera::logger=note;if(started){source_camera::frameListener=captureSourceFeatures;source_camera::shutdownListener=shutdownFromEngine;}}
+ started=load(pluginDirectory);if(!started){CloseHandle(renderOwner);renderOwner=nullptr;}source_camera::logger=note;if(started){source_camera::frameListener=captureSourceFeatures;source_camera::captureDemand=cameraCaptureNeeded;source_camera::shutdownListener=shutdownFromEngine;}}
  void OnModuleLoaded(const char* name,std::uintptr_t handle)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!name)return;std::string n(name);if(n=="client"||n=="client.dll")source_camera::clientModule=reinterpret_cast<HMODULE>(handle);if(n=="engine"||n=="engine.dll")source_camera::engineModule=reinterpret_cast<HMODULE>(handle);source_camera::connect();}
  void OnGameLaunch()override{lifetime::Guard guard;if(!guard)return;start();if(!started)return;if(!source_camera::clientModule)source_camera::clientModule=GetModuleHandleW(L"client.dll");if(!source_camera::engineModule)source_camera::engineModule=GetModuleHandleW(L"engine.dll");source_camera::connect();}
  void OnD3DDeviceCreated(void* pointer,bool)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!pointer)return;auto device=static_cast<IDirect3DDevice9*>(pointer);auto table=*reinterpret_cast<void***>(device);
