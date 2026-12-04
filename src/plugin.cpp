@@ -698,7 +698,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  }
 
  return S_OK;}();}catch(...){if(logger)logger(LDB_HOST_LOG_ERROR,"Lyric render failed");result=E_FAIL;}
- return FAILED(restoration)?restoration:result;
+ return FAILED(restoration)?E_UNEXPECTED:result;
 }
 bool load(const std::filesystem::path& pluginDirectory){try{directory=pluginDirectory/L"L4D2DangoMusic";auto path=directory/L"config.json";
  if(std::filesystem::exists(path)){std::ifstream f(path);cfg=decodeConfig(nlohmann::json::parse(f));}
@@ -753,7 +753,9 @@ HRESULT WINAPI presentDraw(void*,const l4npresent::Draw* draw){
  auto hr=render(draw->frame.device,*preparedPlan,draw->back,draw->desc);
  if(hr==S_OK)++presentationCount;else if(FAILED(hr))++restoreErrors;return hr;
 }
-void WINAPI presentFinish(void*) noexcept {preparedPlan.reset();}
+void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
+ preparedPlan.reset();if(outcome==l4npresent::RestoreFailed)++restoreErrors;
+}
 HRESULT WINAPI presentCreated(void*,IDirect3DDevice9* d){cfg=*std::atomic_load(&settings);created(d);renderIdle=false;return S_OK;}
 HRESULT WINAPI presentBeforeReset(void*,IDirect3DDevice9* d,const D3DPRESENT_PARAMETERS* p,BOOL ex){beforeReset(d,p,ex);return S_OK;}
 HRESULT WINAPI presentAfterReset(void*,IDirect3DDevice9* d,HRESULT hr,BOOL ex){afterReset(d,hr,ex);renderIdle=false;return S_OK;}
