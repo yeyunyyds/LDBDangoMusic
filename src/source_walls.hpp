@@ -6,6 +6,7 @@
 #include "source_camera.hpp"
 #include "wall_scene.hpp"
 #include "lyrics_settings.hpp"
+#include "runtime_demand.hpp"
 namespace source_walls {
 using namespace dango;
 using Item=wallscene::Item;
@@ -72,9 +73,12 @@ inline bool cast(Vec3 start,Vec3 end,trace::Result& output){
 // Game-thread demand: preserve manual F8 placement, scheduled placement,
 // retained panels, fixed content, and one-shot configuration cleanup.
 inline bool needsFrame(bool lyrics,bool diagnostics){
- if(!enabled.load())return wasEnabled;
+ const bool active=enabled.load();
+ if(!active)return wasEnabled;
  const auto o=std::atomic_load(&options);
- return !o->live||lyrics||diagnostics||resetRequested.load()||clearRequested.load()||placeAt.load()!=0||!scene.items.empty()||held||(GetAsyncKeyState(VK_F8)&0x8000)!=0;
+ const bool pending=resetRequested.load()||clearRequested.load()||placeAt.load()!=0;
+ const bool tokens=scene.active||std::any_of(scene.items.begin(),scene.items.end(),[](const Item& item){return item.automatic||item.token!=0;});
+ return runtime_demand::wallFrame(active,wasEnabled,!o->live,lyrics,diagnostics,pending,tokens,held||(GetAsyncKeyState(VK_F8)&0x8000)!=0);
 }
 // Only invoked by the Source View_Render callback after its original function.
 // Menu and Present callbacks merely publish requests / read immutable snapshots.
