@@ -55,15 +55,20 @@ struct PlayerSession {
  }
 };
 struct PlaybackDisplayFrame {bool metadata=false,lyrics=false,reset=false;int64_t position=-1;};
+inline PlaybackDisplayFrame playbackAvailability(const State& state,int64_t tick){
+ const auto position=state.at(tick);
+ const bool valid=state.connected&&state.playing&&!state.key.empty()&&position>=0&&position<state.duration;
+ const bool ready=valid&&!state.timeline.empty();
+ return {valid,ready,false,ready?position:-1};
+}
 struct PlaybackDisplay {
  std::string key;uint64_t generation=0;bool metadata=false,lyrics=false,initialized=false;
  PlaybackDisplayFrame select(const State& state,int64_t tick){
- auto position=state.at(tick);
- bool valid=state.connected&&state.playing&&!state.key.empty()&&position>=0&&position<state.duration;
- bool ready=valid&&!state.timeline.empty();
+ const auto availability=playbackAvailability(state,tick);
+ const bool valid=availability.metadata,ready=availability.lyrics;
  bool reset=!initialized||generation!=state.generation||key!=state.key||metadata!=valid||lyrics!=ready;
  initialized=true;generation=state.generation;key=state.key;metadata=valid;lyrics=ready;
- return {valid,ready,reset,ready?position:-1};
+ return {valid,ready,reset,availability.position};
  }
 };
 }
