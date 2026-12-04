@@ -14,7 +14,7 @@ inline HMODULE clientModule=nullptr,engineModule=nullptr;
 inline void* client=nullptr;inline void* engine=nullptr;inline void** table=nullptr;
 inline uint32_t epoch=1;inline bool hooked=false;
 inline std::atomic<int> reason{0};inline std::atomic<unsigned> captureState{0},seenCaptureStates{0};inline std::atomic<uint64_t> capturedFrames{0};
-inline const char* captureStatus(unsigned state){switch(state){case 1:return "Source not in game";case 2:return "Source loading image";case 3:return "matrix pointer unreadable";case 4:return "scene matrix validation failed";case 5:return "snapshot captured (check age/viewport)";case 6:return "level shutdown";default:return "waiting for View_Render callback";}}
+inline const char* captureStatus(unsigned state){switch(state){case 1:return "Source not in game";case 2:return "Source loading image";case 3:return "matrix pointer unreadable";case 4:return "scene matrix validation failed";case 5:return "snapshot captured (check age/viewport)";case 6:return "level shutdown";case 7:return "idle: no Source capture demand";default:return "waiting for View_Render callback";}}
 inline const char* status(){switch(reason.load()){case 1:return "CreateInterface missing";case 2:return "VClient016 unavailable - see interface inventory log";case 3:return "VEngineClient013 unavailable - see interface inventory log";case 4:return "client and engine interfaces unavailable - see log";case 5:return "interface memory/module mismatch - see log";case 6:return captureStatus(captureState.load());case 7:return "game build or callback validation failed - see log";case 8:return "could not install view hook - see log";default:return "waiting for game modules";}}
 template<class Factory> std::string inventory(Factory factory,const char* prefix){
  std::string names;for(int i=1;i<=32;++i){char name[64]{};std::snprintf(name,sizeof(name),"%s%03d",prefix,i);if(factory(name,nullptr)){if(!names.empty())names+=",";names+=name;}}return names.empty()?"none (001..032 queried)":names;
@@ -23,14 +23,17 @@ template<class Factory> std::string inventory(Factory factory,const char* prefix
 inline std::shared_ptr<const GameCameraFrame> snapshot=std::make_shared<GameCameraFrame>();
 inline void (*logger)(const std::string&)=nullptr;
 inline std::atomic<void(*)(const GameCameraFrame&)> frameListener{nullptr};
+// Game-thread demand probe; installed before the hook. Keep the original game call intact.
+inline bool (*captureDemand)()=nullptr;
+inline bool wasCapturing=false;
 inline std::atomic<void(*)()> shutdownListener{nullptr};
 inline void log(const std::string& s){if(logger)logger(s);}
 inline bool readable(const void* p,size_t n){MEMORY_BASIC_INFORMATION i{};return p&&VirtualQuery(p,&i,sizeof(i))&&i.State==MEM_COMMIT&&!(i.Protect&(PAGE_GUARD|PAGE_NOACCESS))&&reinterpret_cast<uintptr_t>(p)+n<=reinterpret_cast<uintptr_t>(i.BaseAddress)+i.RegionSize;}
 inline bool owns(const void* p,HMODULE m){HMODULE owner=nullptr;return p&&GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<const wchar_t*>(p),&owner)&&owner==m;}
 using RenderFn=void(__thiscall*)(void*,void*);using EventFn=void(__thiscall*)(void*);
 inline RenderFn originalRender=nullptr;inline EventFn originalShutdown=nullptr,originalLevelShutdown=nullptr;
-inline void capture(bool active){
- GameCameraFrame f;f.epoch=epoch;f.tick=GetTickCount64();unsigned state=6;
+inline void capture(bool active,unsigned inactiveState=6){
+ GameCameraFrame f;f.epoch=epoch;f.tick=GetTickCount64();unsigned state=inactiveState;
  if(active&&engine){++capturedFrames;auto vt=*reinterpret_cast<void***>(engine);using Bool=bool(__thiscall*)(void*);using Size=void(__thiscall*)(void*,int&,int&);using Matrix=const Matrix4&(__thiscall*)(void*);
  if(!reinterpret_cast<Bool>(vt[InGameSlot])(engine))state=1;
  else if(reinterpret_cast<Bool>(vt[LoadingSlot])(engine))state=2;
@@ -40,7 +43,7 @@ inline void capture(bool active){
  captureState=state;unsigned bit=1u<<state;if(!(seenCaptureStates.fetch_or(bit)&bit))log(std::string("Source capture: ")+captureStatus(state));
  std::atomic_store(&snapshot,std::make_shared<const GameCameraFrame>(f));if(auto listener=frameListener.load(std::memory_order_acquire))listener(f);
 }
-inline void __fastcall renderHook(void* self,void*,void* rect){static thread_local int depth=0;++depth;originalRender(self,rect);if(depth==1)capture(true);--depth;}
+inline void __fastcall renderHook(void* self,void*,void* rect){static thread_local int depth=0;++depth;originalRender(self,rect);if(depth==1){const bool wanted=!captureDemand||captureDemand();if(wanted){wasCapturing=true;capture(true);}else if(wasCapturing){wasCapturing=false;capture(false,7);}}--depth;}
 inline void __fastcall shutdownHook(void* self,void*){++epoch;auto original=originalShutdown;if(auto listener=shutdownListener.exchange(nullptr))listener();else capture(false);original(self);}
 inline void __fastcall levelHook(void* self,void*){++epoch;capture(false);originalLevelShutdown(self);}
 inline bool replace(size_t slot,void* expected,void* value){DWORD old=0;if(!VirtualProtect(table+slot,sizeof(void*),PAGE_READWRITE,&old))return false;void* actual=InterlockedCompareExchangePointer(table+slot,value,expected);DWORD ignored=0;VirtualProtect(table+slot,sizeof(void*),old,&ignored);return actual==expected;}
