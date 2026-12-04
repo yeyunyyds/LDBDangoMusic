@@ -81,12 +81,14 @@ struct Backup {
 struct Patch {void** slot=nullptr;void* before=nullptr;void* after=nullptr;};
 struct Runtime {
  std::recursive_mutex transaction;
+ std::mutex patchWriter; // never held over COM calls or client dispatch
  std::array<Slot,2> slots{};
  std::array<Patch,128> patches{};std::atomic<unsigned> patchCount{0};
- IDirect3DDevice9* device=nullptr;IDirect3DDevice9Ex* ex=nullptr;
+ std::atomic<IDirect3DDevice9*> device{nullptr};std::atomic<IDirect3DDevice9Ex*> ex{nullptr};
+ std::atomic<bool> additionalChainHookFailed{false};
  std::uint64_t generation=0;unsigned notifiedMask=0;bool usable=false;
  Backup backup;
- bool matches(IDirect3DDevice9* d)const noexcept{return d&&(d==device||static_cast<void*>(d)==static_cast<void*>(ex));}
+ bool matches(IDirect3DDevice9* d)const noexcept{return d&&(d==device.load(std::memory_order_acquire)||static_cast<void*>(d)==static_cast<void*>(ex.load(std::memory_order_acquire)));}
  bool any()const noexcept{return slots[0].enabled.load()||slots[1].enabled.load();}
 };
 inline Runtime& runtime(){static Runtime* r=new Runtime;return *r;}
@@ -96,10 +98,11 @@ inline void* original(void* object,unsigned index) noexcept {
  for(unsigned i=0;i<n;++i)if(r.patches[i].slot==table+index)return r.patches[i].before;
  return nullptr;
 }
-// Caller serializes writers with the device transaction lock. Published
-// records never change after successful CAS; late chained thunks stay valid.
-inline bool patch(Runtime& r,void* object,unsigned index,void* after) noexcept {
- if(!object)return false;auto slot=*reinterpret_cast<void***>(object)+index;
+// A separate short writer lock avoids blocking swap-chain discovery on a
+// native Present running under the transaction lock. No COM calls under it.
+// Published records never change after successful CAS.
+inline bool patch(Runtime& r,void* object,unsigned index,void* after) {
+ if(!object)return false;std::lock_guard<std::mutex> lock(r.patchWriter);auto slot=*reinterpret_cast<void***>(object)+index;
  auto n=r.patchCount.load(std::memory_order_acquire);
  for(unsigned i=0;i<n;++i)if(r.patches[i].slot==slot)return r.patches[i].after==after;
  if(n>=r.patches.size()||!*slot||*slot==after)return false;
@@ -116,8 +119,8 @@ inline HRESULT WINAPI reset(IDirect3DDevice9*,D3DPRESENT_PARAMETERS*);
 inline HRESULT WINAPI resetEx(IDirect3DDevice9Ex*,D3DPRESENT_PARAMETERS*,D3DDISPLAYMODEEX*);
 inline HRESULT WINAPI getChain(IDirect3DDevice9*,UINT,IDirect3DSwapChain9**);
 inline HRESULT WINAPI addChain(IDirect3DDevice9*,D3DPRESENT_PARAMETERS*,IDirect3DSwapChain9**);
-inline bool attachChain(Runtime& r,IDirect3DSwapChain9* c) noexcept{return patch(r,c,3,reinterpret_cast<void*>(&chainPresent));}
-inline bool install(Runtime& r,IDirect3DDevice9* d) noexcept {
+inline bool attachChain(Runtime& r,IDirect3DSwapChain9* c){return patch(r,c,3,reinterpret_cast<void*>(&chainPresent));}
+inline bool install(Runtime& r,IDirect3DDevice9* d) {
  Ref<IDirect3DSwapChain9> chain;
  if(FAILED(d->GetSwapChain(0,&chain.p))||!chain.p)return false;
  Ref<IDirect3DDevice9Ex> ex;
@@ -168,8 +171,12 @@ template<class Native> HRESULT present(IDirect3DDevice9* d,IDirect3DSwapChain9* 
   }
   if(restorationUncertain){r.usable=false;for(auto& l:leases)if(l.outcome!=NoDraw)l.outcome=RestoreFailed;}
   invoke();
-  if(drawOk&&SUCCEEDED(result)&&r.generation==frame.generation&&r.usable){
-   if(FAILED(d->StretchRect(clean.p,nullptr,back.p,nullptr,D3DTEXF_NONE))){r.usable=false;for(auto& l:leases)if(l.outcome!=NoDraw)l.outcome=RestoreFailed;}
+  if(drawOk&&r.generation==frame.generation&&r.usable){
+   // A failed nonblocking Present may leave the same live backbuffer in use.
+   // Restore it too, provided the device is not lost.
+   if(SUCCEEDED(result)||SUCCEEDED(d->TestCooperativeLevel())){
+    if(FAILED(d->StretchRect(clean.p,nullptr,back.p,nullptr,D3DTEXF_NONE))){r.usable=false;for(auto& l:leases)if(l.outcome!=NoDraw)l.outcome=RestoreFailed;}
+   }else r.usable=false;
   }
   return result;
  }catch(...){return invoke();}
@@ -190,7 +197,9 @@ inline HRESULT WINAPI presentEx(IDirect3DDevice9Ex* d,const RECT* s,const RECT* 
 }
 inline void observeChain(IDirect3DDevice9* d,IDirect3DSwapChain9* c) noexcept{
  if(!c||state.load()!=Ready)return;
- try{auto& r=runtime();std::lock_guard<std::recursive_mutex> lock(r.transaction);if(r.matches(d)&&!attachChain(r,c))fail(r);}catch(...){state.store(Failed);}
+ try{auto& r=runtime();if(r.matches(d)&&!attachChain(r,c))r.additionalChainHookFailed=true;}catch(...){runtime().additionalChainHookFailed=true;}
+ // Optional additional chain failure does not disable the active primary
+ // device or strand its default-pool resources before a future Reset.
 }
 inline HRESULT WINAPI getChain(IDirect3DDevice9* d,UINT i,IDirect3DSwapChain9** c){
  auto f=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9*,UINT,IDirect3DSwapChain9**)>(original(d,14));if(!f)return E_FAIL;
@@ -253,12 +262,17 @@ inline HRESULT WINAPI notifyDevice(std::uint32_t token,IDirect3DDevice9* d){
   if(!r.matches(d)||(r.notifiedMask&bit)){
    r.usable=false;r.backup.release();++r.generation;r.device=d;r.ex=nullptr;r.notifiedMask=0;
    for(auto& s:r.slots)s.initialized=false;
-   if(!install(r,d)||state.load()!=Ready){fail(r);return E_FAIL;}r.usable=true;
+   if(!install(r,d)||state.load()!=Ready){
+    // The adapter's create notification also drops all old device resources.
+    // Keep the native chain callable even if installation could not complete.
+    Depth cleanup(dispatchDepth);for(auto& s:r.slots){Lease l;l.begin(s,false);if(l.admitted)try{s.c.created(s.c.user,d);}catch(...){}}
+    fail(r);return E_FAIL;
+   }r.usable=true;
   }
   r.notifiedMask|=bit;
   Depth active(dispatchDepth);
   for(auto& s:r.slots)if(!s.initialized){Lease l;l.begin(s,false);if(!l.admitted)continue;
-   try{s.initialized=SUCCEEDED(s.c.created(s.c.user,r.device));}catch(...){s.initialized=false;}
+   try{s.initialized=SUCCEEDED(s.c.created(s.c.user,r.device.load()));}catch(...){s.initialized=false;}
   }
   return r.usable&&r.slots[token-1].initialized?S_OK:E_FAIL;
  }catch(...){return E_FAIL;}
