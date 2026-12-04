@@ -17,6 +17,8 @@ constexpr std::uint32_t Version=1;
 enum : std::uint32_t { Idle=0, Ready=1, Failed=2, Starting=3 };
 enum : std::uint32_t { Visual=1, Dango=2 };
 enum : std::uint32_t { DevicePresent=0, ChainPresent=1, DevicePresentEx=2 };
+enum : std::uint32_t { NoDraw=0, Skipped=1, Drawn=2, DrawFailed=3, RestoreFailed=4 };
+#pragma pack(push,4)
 struct Frame {
  std::uint32_t size,version,path;
  IDirect3DDevice9* device;
@@ -31,7 +33,7 @@ struct Client {
  void (WINAPI* leave)(void*);
  HRESULT (WINAPI* prepare)(void*,const Frame*);
  HRESULT (WINAPI* draw)(void*,const Draw*);
- void (WINAPI* finish)(void*);
+ void (WINAPI* finish)(void*,std::uint32_t);
  HRESULT (WINAPI* created)(void*,IDirect3DDevice9*);
  HRESULT (WINAPI* beforeReset)(void*,IDirect3DDevice9*,const D3DPRESENT_PARAMETERS*,BOOL);
  HRESULT (WINAPI* afterReset)(void*,IDirect3DDevice9*,HRESULT,BOOL);
@@ -43,7 +45,9 @@ struct Api {
  HRESULT (WINAPI* device)(std::uint32_t,IDirect3DDevice9*);
  HRESULT (WINAPI* remove)(std::uint32_t);
 };
+#pragma pack(pop)
 static_assert(sizeof(void*)==4,"Broker V1 x86 only");
+static_assert(sizeof(Frame)==28 && offsetof(Frame,generation)==20 && sizeof(Draw)==64,"Frame ABI mismatch");
 static_assert(sizeof(Client)==48 && offsetof(Client,enter)==16,"Client ABI mismatch");
 static_assert(sizeof(Api)==24 && offsetof(Api,status)==8,"Api ABI mismatch");
 using GetApi=BOOL (WINAPI*)(std::uint32_t,Api*,std::uint32_t);
@@ -56,12 +60,12 @@ template<class T> struct Ref {
 };
 struct Slot {Client c{};bool registered=false,initialized=false;std::atomic<bool> enabled{false};};
 struct Lease {
- Slot* slot=nullptr;bool admitted=false,prepared=false;
+ Slot* slot=nullptr;bool admitted=false,prepared=false;std::uint32_t outcome=NoDraw;
  void begin(Slot& s,bool requireInitialized=true) noexcept {
   if(!s.enabled.load(std::memory_order_acquire)||(requireInitialized&&!s.initialized))return;
   try{if(s.c.enter(s.c.user)){slot=&s;admitted=true;}}catch(...){}
  }
- ~Lease(){if(admitted){if(prepared)try{slot->c.finish(slot->c.user);}catch(...){}try{slot->c.leave(slot->c.user);}catch(...){}}}
+ ~Lease(){if(admitted){if(prepared)try{slot->c.finish(slot->c.user,outcome);}catch(...){}try{slot->c.leave(slot->c.user);}catch(...){}}}
  Lease()=default;Lease(const Lease&)=delete;Lease& operator=(const Lease&)=delete;
 };
 struct Backup {
@@ -80,7 +84,7 @@ struct Runtime {
  std::array<Slot,2> slots{};
  std::array<Patch,128> patches{};std::atomic<unsigned> patchCount{0};
  IDirect3DDevice9* device=nullptr;IDirect3DDevice9Ex* ex=nullptr;
- std::uint64_t generation=0;bool usable=false;
+ std::uint64_t generation=0;unsigned notifiedMask=0;bool usable=false;
  Backup backup;
  bool matches(IDirect3DDevice9* d)const noexcept{return d&&(d==device||static_cast<void*>(d)==static_cast<void*>(ex));}
  bool any()const noexcept{return slots[0].enabled.load()||slots[1].enabled.load();}
@@ -137,7 +141,7 @@ template<class Native> HRESULT present(IDirect3DDevice9* d,IDirect3DSwapChain9* 
   bool any=false;
   for(unsigned i=0;i<2;++i){auto& l=leases[i];l.begin(r.slots[i]);if(!l.admitted)continue;l.prepared=true;
    try{wanted[i]=l.slot->c.prepare(l.slot->c.user,&frame)==S_OK;}catch(...){wanted[i]=false;}
-   any=any||wanted[i];
+   if(wanted[i])l.outcome=Skipped;any=any||wanted[i];
   }
   if(!any){r.backup.idle();return invoke();}
   if(FAILED(d->TestCooperativeLevel())){r.backup.release();return invoke();}
@@ -147,18 +151,25 @@ template<class Native> HRESULT present(IDirect3DDevice9* d,IDirect3DSwapChain9* 
   if(FAILED(acquired)||!back.p||FAILED(back.p->GetDesc(&desc))||!r.backup.prepare(d,desc,frame.generation))return invoke();
   Ref<IDirect3DSurface9> clean;clean.p=r.backup.clean;clean.p->AddRef();
   if(FAILED(d->StretchRect(back.p,nullptr,clean.p,nullptr,D3DTEXF_NONE)))return invoke();
-  Draw draw{frame,back.p,desc};bool drawOk=true;
+  Draw draw{frame,back.p,desc};bool drawOk=true,restorationUncertain=false;
   for(unsigned i=0;i<2&&drawOk;++i)if(wanted[i]){
-   auto& l=leases[i];try{drawOk=SUCCEEDED(l.slot->c.draw(l.slot->c.user,&draw));}catch(...){drawOk=false;}
+   auto& l=leases[i];HRESULT hr=E_UNEXPECTED;
+   try{hr=l.slot->c.draw(l.slot->c.user,&draw);}catch(...){}
+   l.outcome=hr==S_OK?Drawn:hr==S_FALSE?Skipped:DrawFailed;
+   drawOk=SUCCEEDED(hr);restorationUncertain=hr==E_UNEXPECTED;
    if(r.generation!=frame.generation||!r.usable)drawOk=false;
   }
   // A failed renderer must not contaminate the next renderer. Restore the
   // pristine color before presenting if possible; never call Present twice.
   const bool valid=r.generation==frame.generation&&r.usable;
-  if(!drawOk&&valid){if(FAILED(d->StretchRect(clean.p,nullptr,back.p,nullptr,D3DTEXF_NONE)))r.usable=false;}
+  if(!drawOk&&valid){
+   for(auto& l:leases)if(l.outcome==Drawn)l.outcome=DrawFailed;
+   if(FAILED(d->StretchRect(clean.p,nullptr,back.p,nullptr,D3DTEXF_NONE)))restorationUncertain=true;
+  }
+  if(restorationUncertain){r.usable=false;for(auto& l:leases)if(l.outcome!=NoDraw)l.outcome=RestoreFailed;}
   invoke();
   if(drawOk&&SUCCEEDED(result)&&r.generation==frame.generation&&r.usable){
-   if(FAILED(d->StretchRect(clean.p,nullptr,back.p,nullptr,D3DTEXF_NONE)))r.usable=false;
+   if(FAILED(d->StretchRect(clean.p,nullptr,back.p,nullptr,D3DTEXF_NONE))){r.usable=false;for(auto& l:leases)if(l.outcome!=NoDraw)l.outcome=RestoreFailed;}
   }
   return result;
  }catch(...){return invoke();}
@@ -235,16 +246,21 @@ inline HRESULT WINAPI notifyDevice(std::uint32_t token,IDirect3DDevice9* d){
  if(token<1||token>2||!d)return E_INVALIDARG;
  try{auto& r=runtime();std::lock_guard<std::recursive_mutex> lock(r.transaction);
   if(state.load()!=Ready||dispatchDepth||!r.slots[token-1].enabled.load())return E_FAIL;
-  if(!r.matches(d)){
-   r.usable=false;r.backup.release();++r.generation;r.device=d;r.ex=nullptr;
+  const unsigned bit=1u<<(token-1);
+  // Each L4N client reports the same creation event once. A repeated
+  // notification from that client denotes a new generation even if the
+  // allocator reused the device address. The other client joins that generation.
+  if(!r.matches(d)||(r.notifiedMask&bit)){
+   r.usable=false;r.backup.release();++r.generation;r.device=d;r.ex=nullptr;r.notifiedMask=0;
    for(auto& s:r.slots)s.initialized=false;
-   if(!install(r,d)){fail(r);return E_FAIL;}r.usable=true;
+   if(!install(r,d)||state.load()!=Ready){fail(r);return E_FAIL;}r.usable=true;
   }
+  r.notifiedMask|=bit;
   Depth active(dispatchDepth);
   for(auto& s:r.slots)if(!s.initialized){Lease l;l.begin(s,false);if(!l.admitted)continue;
    try{s.initialized=SUCCEEDED(s.c.created(s.c.user,r.device));}catch(...){s.initialized=false;}
   }
-  return r.slots[token-1].initialized?S_OK:E_FAIL;
+  return r.usable&&r.slots[token-1].initialized?S_OK:E_FAIL;
  }catch(...){return E_FAIL;}
 }
 inline HRESULT WINAPI remove(std::uint32_t token){
@@ -288,6 +304,7 @@ struct Endpoint {
  Api remote{};std::uint32_t token=0;bool host=false,attempted=false;
  HRESULT connect(const Client& client,IDirect3DDevice9* d) noexcept {
   if(!d)return E_INVALIDARG;
+  if(dispatchDepth)return E_PENDING;
   try{
    ElectionLock election;if(!election.owned)return E_PENDING;
    if(token)return remote.device(token,d);
