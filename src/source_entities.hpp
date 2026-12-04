@@ -189,11 +189,16 @@ inline void captureFollow(const GameCameraFrame& camera,const inventory::FollowR
  if(previousStatus!=gnomeBridge.status||before!=gnomeBridge.current)log("Gnome route: "+gnomeBridge.status+" source="+std::to_string(request.handle)+" target="+std::to_string(gnomeBridge.current));
  f.status=f.records.empty()?"Follow target unavailable":"Target-only network pose update";finish();
 }
-inline void onFrame(const GameCameraFrame& camera)noexcept{
- try{auto request=std::atomic_load(&followRequest);bool active=enabled.load()||browseRequested.load()||autoRequested.load()||cinematicRequested.load()||request->enabled;if(!active){if(wasEnabled){classes.clear();models.clear();bound=faulted=modelReady=false;bindingChecks.clear();list=modelInfo=nullptr;std::atomic_store(&followSnapshot,std::make_shared<const Frame>());Frame f;f.epoch=camera.epoch;f.tick=camera.tick;publish(std::move(f));}wasEnabled=false;return;}
- if(resetRequested.exchange(false)||!wasEnabled||epoch!=camera.epoch){classes.clear();models.clear();bound=faulted=modelReady=false;bindingChecks.clear();nextCapture=nextFollow=nextGnomeScan=nextAutomatic=0;gnomeBridge={};epoch=camera.epoch;wasEnabled=true;}
+inline void onFrame(const GameCameraFrame& camera,bool followDemand=true)noexcept{
+ try{auto request=std::atomic_load(&followRequest);const bool following=followDemand&&request->enabled;
+ static bool wasFollowing=false;
+ if(!following&&wasFollowing){nextFollow=0;std::atomic_store(&followSnapshot,std::make_shared<const Frame>());}
+ wasFollowing=following;
+ bool active=enabled.load()||browseRequested.load()||autoRequested.load()||cinematicRequested.load()||following;if(!active){if(wasEnabled){classes.clear();models.clear();bound=faulted=modelReady=false;bindingChecks.clear();list=modelInfo=nullptr;std::atomic_store(&followSnapshot,std::make_shared<const Frame>());Frame f;f.epoch=camera.epoch;f.tick=camera.tick;publish(std::move(f));}wasEnabled=false;return;}
+ const bool reset=resetRequested.exchange(false)||epoch!=camera.epoch;
+ if(reset||!wasEnabled){classes.clear();models.clear();bound=faulted=modelReady=false;bindingChecks.clear();nextCapture=nextFollow=nextGnomeScan=nextAutomatic=0;if(reset)gnomeBridge={};epoch=camera.epoch;wasEnabled=true;}
  auto automatic=std::atomic_load(&automaticRequest);if(automatic->enabled&&camera.tick>=nextAutomatic){nextAutomatic=camera.tick+33;auto frame=captureSelected(camera,*automatic,automatic->handle);std::atomic_store(&automaticSnapshot,std::make_shared<const Frame>(std::move(frame)));}
- if(request->enabled&&camera.tick>=nextFollow){nextFollow=camera.tick+33;captureFollow(camera,*request);}
+ if(following&&camera.tick>=nextFollow){nextFollow=camera.tick+33;captureFollow(camera,*request);}
  if((enabled.load()||browseRequested.load()||autoRequested.load())&&camera.tick>=nextCapture){nextCapture=camera.tick+200;capture(camera);}
  }catch(...){faulted=true;log("Capture stopped after an exception; toggle diagnostics to retry");}
 }
