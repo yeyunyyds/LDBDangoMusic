@@ -1,0 +1,34 @@
+name: DangoMusic performance candidate
+on:
+  push:
+    branches: ['perf/demand-idle']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Windows x86 compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-i686-posix
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Run regression tests
+        run: bash scripts/test.sh
+      - name: Build Windows x86 plugin
+        env:
+          DANGO_CXX: i686-w64-mingw32-g++-posix
+        run: bash scripts/build-mingw.sh
+      - name: Package and verify candidate
+        run: |
+          python3 scripts/package.py
+          (cd build/packages && sha256sum -c *.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DangoMusic-performance-candidate
+          path: build/packages/
+          if-no-files-found: error
