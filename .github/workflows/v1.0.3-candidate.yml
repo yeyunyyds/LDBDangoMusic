@@ -1,7 +1,7 @@
 name: L4D2DangoMusic v1.0.3 candidate build
 on:
   push:
-    branches: [main, fix/bird-ground-lyrics]
+    branches: [fix/bird-ground-lyrics]
   workflow_dispatch:
 permissions:
   contents: read
