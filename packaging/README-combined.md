@@ -60,3 +60,7 @@ Scheme 使用官方 lxmusic://music/searchPlay?data=…，要求 LX 安装并注
 系统与恢复中可恢复默认外观（保留布局、来源、同步偏移、网络状态、跟随规则与收藏），或确认恢复全部设置（关闭联机、解除锁定、恢复安装默认值，仅保留八个收藏）。两种恢复均不自动保存，需回主菜单保存设置。
 
 逐级菜单及恢复范围：@SOURCE_URL@/docs/menu-navigation-preview.md
+
+
+## v1.1.0 性能更新
+普通歌词可独立运行；搭配支持 Present Broker V1 的 Visual 自动共享 Present 事务。升级请完整退出游戏，只替换 DLL，保留 config.json。旧版 Visual 不参与共享事务。
