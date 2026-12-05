@@ -1,0 +1,139 @@
+name: L4D2DangoMusic v1.1.0 release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release L4D2DangoMusic v1.1.0')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Windows x86 compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-i686-posix
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Regression tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: bash scripts/test.sh
+      - name: Build Windows x86 plugin
+        env:
+          DANGO_CXX: i686-w64-mingw32-g++-posix
+        run: bash scripts/build-mingw.sh
+      - name: Package and verify official installer
+        run: |
+          python3 scripts/package.py
+          (cd build/packages && sha256sum -c *.sha256)
+          python3 - <<'PY'
+          import os, pathlib, zipfile, json, struct
+          root=pathlib.Path('build/packages')
+          name='L4D2DangoMusic-1.1.0-l4n.zip'
+          assert {p.name for p in root.iterdir()}=={name,name+'.sha256'}
+          with zipfile.ZipFile(root/name) as z:
+              assert z.testzip() is None
+              assert set(z.namelist())=={'README.md','bin/neko/plugins/L4D2DangoMusic.dll','bin/neko/plugins/L4D2DangoMusic/config.json'}
+              assert '/tree/'+os.environ['GITHUB_SHA'] in z.read('README.md').decode()
+              cfg=json.loads(z.read('bin/neko/plugins/L4D2DangoMusic/config.json'))
+              assert not any(cfg['steamSync'][k] for k in ('enabled','discover','autoSearch','apply'))
+              dll=z.read('bin/neko/plugins/L4D2DangoMusic.dll')
+              pe=struct.unpack_from('<I',dll,0x3c)[0]
+              assert dll[:2]==b'MZ' and dll[pe:pe+4]==b'PE\0\0' and struct.unpack_from('<H',dll,pe+4)[0]==0x14c
+              assert b'DANGO_PRODUCTION_NO_DIAGNOSTICS' in dll and b'DANGO_DIAGNOSTICS_ENABLED' not in dll
+              assert b'L4D2DangoMusic 1.1.0' in dll and b'L4NPresentBrokerGetApi' in dll
+          print('Official v1.1.0 package verified')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: L4D2DangoMusic-1.1.0-release-assets
+          path: build/packages/
+          if-no-files-found: error
+      - name: Build native Broker smoke fixtures
+        run: bash scripts/build-present-broker-smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: broker-native-smoke
+          path: build/broker-smoke/
+          if-no-files-found: error
+  native-smoke:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: broker-native-smoke
+          path: broker-smoke
+      - name: Verify both host orders using x86 DLLs
+        shell: pwsh
+        working-directory: broker-smoke
+        run: |
+          .\present-broker-smoke.exe visual
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\present-broker-smoke.exe dango
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  publish:
+    needs: [build, native-smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-l4d2dangomusic-v1.1.0
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: L4D2DangoMusic-1.1.0-release-assets
+          path: release-assets
+      - name: Publish exact verified source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=v1.1.0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          (cd release-assets && sha256sum -c *.sha256)
+          name=L4D2DangoMusic-1.1.0-l4n.zip
+          test -f "release-assets/$name"
+          test -f "release-assets/$name.sha256"
+          tag_sha="$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | awk -v ref="refs/tags/$tag" '$2==ref {base=$1} $2==ref "^{}" {peeled=$1} END {print (peeled ? peeled : base)}')"
+          test -z "$tag_sha" || test "$tag_sha" = "$GITHUB_SHA"
+          # Use a new version-specific draft; never replace a published release.
+          if gh release view "$tag" --json isDraft >/tmp/release-exists.json 2>/tmp/release-view.err; then
+            echo "::error::Release already exists; refusing overwrite"
+            exit 1
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "L4D2DangoMusic $tag" --notes-file "docs/releases/$tag.md" --draft "release-assets/$name" "release-assets/$name.sha256"
+          # Locate the draft by its tag using the releases API, rather than
+          # assuming a historical release ID or downloading a draft by tag.
+          release_id="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name=="v1.1.0" and .draft==true) | .id')"
+          test -n "$release_id"
+          endpoint="repos/$GH_REPO/releases/$release_id"
+          gh api "$endpoint" > /tmp/release.json
+          test "$(jq -r .target_commitish /tmp/release.json)" = "$GITHUB_SHA"
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          assets=json.load(open('/tmp/release.json'))['assets']
+          local={p.name:p for p in pathlib.Path('release-assets').iterdir()}
+          assert {a['name'] for a in assets}==set(local)
+          for a in assets:
+              p=local[a['name']]
+              assert a['state']=='uploaded' and a['size']==p.stat().st_size
+              if a.get('digest'):
+                  assert a['digest']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
+          PY
+          test "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api --method PATCH "$endpoint" -F draft=false -F prerelease=false -f make_latest=true >/tmp/published.json
+          test "$(jq -r .draft /tmp/published.json)" = false
+          test "$(jq -r .prerelease /tmp/published.json)" = false
+          test "$(jq -r .tag_name /tmp/published.json)" = "$tag"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          jq '{html_url,tag_name,draft,prerelease,assets:[.assets[].name]}' /tmp/published.json
