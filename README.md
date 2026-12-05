@@ -1,6 +1,6 @@
 # L4D2DangoMusic
 
-> 当前版本：[v1.0.3](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.0.3)。主线 v1.0.3 优化 AFK 待机及歌词渲染，详见 [更新日志](docs/releases/v1.0.3.md)。[菜单使用说明](docs/menu-navigation-preview.md)
+> 当前版本：[v1.1.0](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.1.0)。本次更新为按需运行和 Present Broker V1 性能重构，详见 [更新日志](docs/releases/v1.1.0.md)。[菜单使用说明](docs/menu-navigation-preview.md)
 
 为《求生之路 2》（Left 4 Dead 2）提供音乐歌词显示的 L4N 插件。通过兼容 LX / BLF 的本地音乐 API 获取播放进度和歌词，在游戏中呈现带逐字动画的歌词，并支持世界空间定位、歌名与作者显示以及游戏内调节。
 
@@ -52,7 +52,7 @@
 
 ## 安装
 
-[下载 L4D2DangoMusic v1.0.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.0.1/L4D2DangoMusic-1.0.1-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.0.1)
+[下载 L4D2DangoMusic v1.1.0](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.1.0/L4D2DangoMusic-1.1.0-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.1.0)
 
 安装压缩包内仅包含 **bin 文件夹和 README.md**，不附带源码、构建工具、测试程序或额外依赖。
 
@@ -214,7 +214,7 @@ python scripts/package.py
 
 主菜单第 6 项。默认关闭，首次闲置默认 10 秒；新配置默认鸟瞰追踪。支持人物环绕、建筑歌词、场景远景、鸟瞰追踪、墙面运镜，以及可选择参与镜头的混合运镜。修改后通过主菜单第 8 项保存设置。键鼠接管默认返回第一人称，也可选择保留 FreeCamera。
 
-AFK 运镜需要兼容 FreeCamera ABI v4 的 [L4D2Visual](https://github.com/yeyunyyds/L4D2-Visual-Effects) 并主动授权外部接口。配套版本为 [Visual v1.1.0](https://github.com/yeyunyyds/L4D2-Visual-Effects/releases/tag/v1.1.0)。未安装或未授权时不会接管原生相机，普通歌词功能仍可独立使用。
+AFK 运镜需要兼容 FreeCamera ABI v4 的 [L4D2Visual](https://github.com/yeyunyyds/L4D2-Visual-Effects) 并主动授权外部接口。配套版本为 [Visual v1.1.0](https://github.com/yeyunyyds/L4D2-Visual-Effects/releases/tag/v1.1.0)。未安装或未授权时不会接管原生相机，普通歌词功能仍可独立使用。搭配支持 Present Broker V1 的 Visual 才会共享 Present 事务；旧版 Visual 仍使用各自的绘制链。
 
 - **鸟瞰追踪**：根据附近求生者的实际移动方向与特感交战迹象选择观察方向；优先展示前路及交战区域，不要求所有队友始终入镜。使用视锥、世界遮挡、连续性与空间余量评估候选机位，狭窄室内允许降低高度和俯视角度。
 - 鸟瞰镜头以 50 游戏单位/秒缓慢连续跟拍，允许相对距离自然变化；构图明显失衡时才加速追赶。连续快速追赶的选择概率逐次减半；允许短暂遮挡 1.5 秒，优先近距离恢复，严重失联时仅在确认落点安全后切镜。最高两档摄影高度为 480 / 320，并提高 Tank 交战构图权重。其他运镜保留原有恢复目标锁定和短程路径预检。
