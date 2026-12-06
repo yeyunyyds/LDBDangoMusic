@@ -163,7 +163,7 @@ inline Frame captureCinematic(const GameCameraFrame& camera,std::optional<Vec3> 
  auto& gate=source_native_queries::spatialGate;gate.begin(camera.epoch);
  source_native_queries::SpatialCollector nearby;
  const bool spatial=spatialCenter&&source_native_queries::spatialCollect(*spatialCenter,nearby);
- const bool audit=spatial&&gate.audit(camera.tick);
+ const bool audit=spatial&&(nearby.count==0||gate.audit(camera.tick));
  const bool filtered=spatial&&!audit;
  if(stats&&audit)++stats->spatialAudits;
  for(unsigned i=1;i<count&&f.records.size()<128;++i){

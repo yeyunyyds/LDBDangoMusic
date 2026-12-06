@@ -46,13 +46,13 @@ struct OwnedList {
  OwnedList(const OwnedList&)=delete;OwnedList& operator=(const OwnedList&)=delete;
 };
 // One lazy native list per bird planning callback, never retained across frames.
-// First eight queries are direct; the first eligible cached query is checked
-// against the direct path. A mismatch disables batching for this process.
+// First eight queries are direct; verify the first cached query for each mask
+// and periodic additional samples. A mismatch disables batching for this process.
 struct ActiveBatch {
  native_query::BatchRegion plan;
  std::optional<OwnedList> owned;
  void* object=nullptr;
- bool attempted=false,checked=false;
+ bool attempted=false;unsigned checkedMasks=0,eligibleQueries=0;
  ActiveBatch()=default;
  ActiveBatch(const ActiveBatch&)=delete;ActiveBatch& operator=(const ActiveBatch&)=delete;
  template<class Direct>
@@ -80,8 +80,10 @@ struct ActiveBatch {
   if(!candidate.intact()||!(radius>0?trace::validHull(candidate.result,a,b,radius):trace::valid(candidate.result,a,b))){
    disabledBatch=true;source_camera::log("Native batch active: invalid result; using direct trace");return false;
   }
-  if(!checked){
-   checked=true;trace::Result reference;
+  const unsigned maskBit=mask==trace::opticalMask?2u:1u;
+  const bool verify=!(checkedMasks&maskBit)||(++eligibleQueries%32u)==0;
+  if(verify){
+   checkedMasks|=maskBit;trace::Result reference;
    if(auto* stats=query_stats::active)++stats->batchChecks;
    if(!direct(reference)){disabledBatch=true;source_camera::log("Native batch active: direct validation failed");return false;}
    if(!query_experiment::equivalent(reference,candidate.result)){
