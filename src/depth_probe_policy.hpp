@@ -21,4 +21,7 @@ struct Heading {
 inline bool compatible(unsigned tw,unsigned th,unsigned dw,unsigned dh,unsigned tm,unsigned dm,unsigned tq,unsigned dq,bool same,bool viewport){
  return same&&viewport&&tw&&th&&tw==dw&&th==dh&&tm==dm&&tq==dq;
 }
+inline bool surfaceCompatible(unsigned tw,unsigned th,unsigned dw,unsigned dh,unsigned tm,unsigned dm,unsigned tq,unsigned dq){
+ return compatible(tw,th,dw,dh,tm,dm,tq,dq,true,true);
+}
 }

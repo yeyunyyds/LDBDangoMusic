@@ -147,7 +147,7 @@ void pollDepthProbe(){
  if(down&&!depthKeyHeld&&!nativeHud.isOpen()){
   auto mode=depth_probe::next(depthMode.load());depthMode=mode;resetDepthProbe();
   note(std::string("Depth probe mode: ")+depthModeName(mode));
-  if(mode==depth_probe::Mode::SourceAlpha)note("Depth B1: native command r_depthoverlay 1; verify visual, then r_depthoverlay 0. No unverified material vtable calls.");
+  if(mode==depth_probe::Mode::SourceAlpha)note("Depth B1: original color target alpha candidate; native r_depthoverlay 1/0 remains separate confirmation.");
  }
  depthKeyHeld=down;
 }
@@ -777,78 +777,88 @@ bool prepareRender(IDirect3DDevice9* dev,const PresentInfo* present,RenderPlan& 
     (build::diagnostics&&(cfg.debugOverlay||cfg.worldTestAnchor||cfg.wallDebug))));
  }catch(...){if(logger)logger(LDB_HOST_LOG_ERROR,"Lyric render preparation failed");return false;}
 }
-// The probe draws only in a matching, full-size main target. No game depth
-// writes, clears, format substitution, or additional render hooks.
+// Probe-only state. Never write scene depth, clear it, or replace its storage.
 void depthLabel(IDirect3DDevice9* dev,const std::string& text,float width){
- auto im=image(dev,text);if(im.texture)draw(dev,im,12,12,std::min(.7f,(width-24)/std::max(im.width,1)),1,0x99ffcc);
+ auto im=image(dev,text);if(im.texture)draw(dev,im,24,42,std::min(.8f,(width-48)/std::max(im.width,1)),1,0x99ffcc);
 }
-bool drawDepthProbe(IDirect3DDevice9* dev,depth_probe::Mode mode,DrawGuard& guard,const D3DSURFACE_DESC& desc,bool matched){
- if(mode==depth_probe::Mode::Off)return false;
- const float width=float(desc.Width),height=float(desc.Height);
- if(mode==depth_probe::Mode::SourceAlpha){
-  depthStatus("B1 native overlay manual; material and shader entry points not verified");
-  depthLabel(dev,"B1: console r_depthoverlay 1 / 0 | F7 next",width);return true;
- }
- if(mode==depth_probe::Mode::A){
-  std::string status="A unavailable: no matching bound scene depth";
-  if(matched){
-   const auto camera=std::atomic_load(&source_camera::snapshot);CameraPose pose;
-   if(usableCamera(*camera,uint64_t(now()))&&cameraPose(*camera,pose)){
-    auto panel=depthHeading.update(*camera,pose);
-    auto im=image(dev,"DEPTH TEST - WORLD LYRICS");
-    panel.height=panel.width*im.height/std::max(im.width,1);
-    Vertex vertices[6];
-    if(im.texture&&wallVertices(vertices,panel,*camera,width,height,0xffffffff)){
-     remapUV(vertices,6,im.uv);
-     const bool stateOk=SUCCEEDED(dev->SetRenderState(D3DRS_ZENABLE,TRUE))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZFUNC,D3DCMP_LESSEQUAL));
-     bool drew=false;
-     if(stateOk&&SUCCEEDED(dev->SetTexture(0,im.texture)))drew=SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,vertices,sizeof(Vertex)));
-     status=drew?"A Z-test draw submitted; visually verify partial occlusion":"A depth draw failed";
-    }else status="A ready; panel outside current view";
-   }else status="A waiting for game camera";
-  }
-  dev->SetRenderState(D3DRS_ZENABLE,FALSE);depthStatus(status);depthLabel(dev,status+" | F7 next",width);return true;
- }
+bool probeSolid(IDirect3DDevice9* dev,float x,float y,float w,float h,DWORD color){
+ Vertex v[4]={{x,y,0,1,color,0,0},{x+w,y,0,1,color,1,0},{x,y+h,0,1,color,0,1},{x+w,y+h,0,1,color,1,1}},tri[6];appendQuad(tri,v);
+ if(FAILED(dev->SetPixelShader(nullptr))||FAILED(dev->SetTexture(0,nullptr))||FAILED(dev->SetRenderState(D3DRS_ZENABLE,FALSE))||FAILED(dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE))||FAILED(dev->SetRenderState(D3DRS_COLORWRITEENABLE,15)))return false;
+ dev->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_SELECTARG2);dev->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG2);
+ auto hr=dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,tri,sizeof(Vertex));
+ dev->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_MODULATE);dev->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_MODULATE);
+ return SUCCEEDED(hr);
+}
+struct ProbeInput {
+ depth_probe::Ref<IDirect3DTexture9> container;
+ IDirect3DTexture9* texture=nullptr;std::string status;
+};
+// B2 resolves the original attached depth before any backbuffer switch.
+void captureProbeDepth(IDirect3DDevice9* dev,DrawGuard& guard,const D3DSURFACE_DESC& d,ProbeInput& input){
  depthResources.capabilities(dev);
  const std::string caps=" INTZ="+std::to_string(depthResources.intzSupported)+" DF24="+std::to_string(depthResources.df24Supported)+" RESZ="+std::to_string(depthResources.reszSupported);
- std::string status="B2 unavailable: no matching bound depth"+caps;
- if(matched){
-  depth_probe::Ref<IDirect3DTexture9> container;
-  // IID_IDirect3DTexture9, declared locally to avoid an extra import library.
-  const GUID textureIID={0x85c31227,0x3de5,0x4f00,{0x9b,0x3a,0xf1,0x1a,0xc3,0x8c,0x18,0xb5}};
-  D3DSURFACE_DESC d{};guard.depth->GetDesc(&d);
-  IDirect3DTexture9* texture=nullptr;
-  if(depth_probe::depthFormat(d.Format)&&SUCCEEDED(guard.depth->GetContainer(textureIID,reinterpret_cast<void**>(&container.p)))&&container.p)texture=container.p;
-  const char* path="container";
-  if(!texture&&depthResources.resolveTexture(dev,d.Width,d.Height)){
-   // RESZ is an opt-in driver extension. Dummy draw writes neither color nor
-   // depth. Restore point size immediately; DrawGuard restores all other state.
-   DWORD oldPoint=0;
-   if(SUCCEEDED(dev->GetRenderState(D3DRS_POINTSIZE,&oldPoint))&&SUCCEEDED(dev->SetTexture(0,depthResources.resolved))){
-    Vertex dummy{0,0,0,1,0,0,0};
-    const bool ready=SUCCEEDED(dev->SetRenderState(D3DRS_COLORWRITEENABLE,0))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZENABLE,FALSE))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE));
-    bool resolved=false;
-    if(ready&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_POINTLIST,1,&dummy,sizeof(Vertex))))resolved=SUCCEEDED(dev->SetRenderState(D3DRS_POINTSIZE,0x7fa05000));
-    guard.check(dev->SetRenderState(D3DRS_POINTSIZE,oldPoint));guard.check(dev->SetRenderState(D3DRS_COLORWRITEENABLE,15));guard.check(dev->SetTexture(0,nullptr));
-    if(resolved){texture=depthResources.resolved;path="RESZ";}
-   }
+ input.status="B2 no original depth"+caps;if(!guard.depth||!d.Width||!d.Height)return;
+ const GUID iid={0x85c31227,0x3de5,0x4f00,{0x9b,0x3a,0xf1,0x1a,0xc3,0x8c,0x18,0xb5}};
+ if(depth_probe::depthFormat(d.Format)&&SUCCEEDED(guard.depth->GetContainer(iid,reinterpret_cast<void**>(&input.container.p)))&&input.container.p){input.texture=input.container.p;input.status="B2 existing depth texture"+caps;return;}
+ input.status="B2 no texture / resolve unsupported"+caps;
+ if(!depthResources.resolveTexture(dev,d.Width,d.Height))return;
+ DWORD point=0;
+ if(FAILED(dev->GetRenderState(D3DRS_POINTSIZE,&point))||FAILED(dev->BeginScene())){input.status="B2 original BeginScene failed"+caps;return;}
+ guard.scene=true;
+ Vertex dummy{0,0,0,1,0,0,0};
+ bool ok=SUCCEEDED(dev->SetVertexShader(nullptr))&&SUCCEEDED(dev->SetPixelShader(nullptr))&&SUCCEEDED(dev->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1))&&SUCCEEDED(dev->SetRenderState(D3DRS_COLORWRITEENABLE,0))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZENABLE,FALSE))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE))&&SUCCEEDED(dev->SetTexture(0,depthResources.resolved));
+ // Do not issue a dummy draw when any extra render target is attached.
+ for(unsigned i=0;i<guard.extraCount;++i)if(guard.extra[i])ok=false;
+ if(ok)ok=SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_POINTLIST,1,&dummy,sizeof(Vertex)))&&SUCCEEDED(dev->SetRenderState(D3DRS_POINTSIZE,0x7fa05000));
+ guard.check(dev->SetRenderState(D3DRS_POINTSIZE,point));guard.check(dev->SetTexture(0,nullptr));
+ auto hr=dev->EndScene();guard.scene=false;guard.check(hr);guard.check(guard.block->Apply());guard.check(dev->SetViewport(&guard.viewport));
+ if(ok&&SUCCEEDED(guard.restored)){input.texture=depthResources.resolved;input.status="B2 RESZ submitted on original depth"+caps;}
+ else input.status="B2 RESZ failed or MRT present"+caps;
+}
+bool probeTexture(IDirect3DDevice9* dev,IDirect3DTexture9* texture,bool alpha,float width,float height){
+ if(!texture||!depthResources.pixelShader(dev,alpha))return false;
+ dev->SetRenderState(D3DRS_ZENABLE,FALSE);dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);
+ dev->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_POINT);dev->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_POINT);
+ const float x=width*.55f,y=height*.10f,r=width*.98f,b=y+height*.43f;
+ Vertex v[4]={{x,y,0,1,0xffffffff,0,0},{r,y,0,1,0xffffffff,1,0},{x,b,0,1,0xffffffff,0,1},{r,b,0,1,0xffffffff,1,1}},tri[6];appendQuad(tri,v);
+ const bool ok=SUCCEEDED(dev->SetTexture(0,texture))&&SUCCEEDED(dev->SetPixelShader(alpha?depthResources.alphaShader:depthResources.shader))&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,tri,sizeof(Vertex)));
+ dev->SetPixelShader(nullptr);dev->SetTexture(0,nullptr);return ok;
+}
+bool drawDepthProbe(IDirect3DDevice9* dev,depth_probe::Mode mode,const D3DSURFACE_DESC& desc,bool attached,const ProbeInput& input){
+ if(mode==depth_probe::Mode::Off)return false;
+ const float width=float(desc.Width),height=float(desc.Height);
+ std::string status=input.status;
+ if(mode==depth_probe::Mode::A){
+  const auto camera=std::atomic_load(&source_camera::snapshot);CameraPose pose;
+  status=attached?"A depth attached; waiting for game camera":"A no compatible attached depth; control only";
+  if(usableCamera(*camera,uint64_t(now()))&&cameraPose(*camera,pose)){
+   auto panel=depthHeading.update(*camera,pose);
+   auto im=image(dev,"DEPTH TEST - WORLD LYRICS");
+   panel.height=panel.width*im.height/std::max(im.width,1);
+   Vertex vertices[6];
+   if(im.texture&&wallVertices(vertices,panel,*camera,width,height,0xffffffff)){
+    remapUV(vertices,6,im.uv);
+    auto drawPlane=[&](bool z){
+     return SUCCEEDED(dev->SetRenderState(D3DRS_ZENABLE,z?TRUE:FALSE))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZFUNC,D3DCMP_LESSEQUAL))&&SUCCEEDED(dev->SetTexture(0,im.texture))&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,vertices,sizeof(Vertex)));
+    };
+    // Shift the unoccluded reference upward on screen so both results can be seen.
+    const bool tested=attached&&drawPlane(true);
+    for(auto& v:vertices){v.y-=height*.12f;v.color=0xffe6a046;}
+    const bool reference=drawPlane(false);
+    status="A z_draw="+std::to_string(tested)+" reference="+std::to_string(reference)+" attached="+std::to_string(attached);
+   }else status+="; projection outside view";
   }
-  if(texture&&depthResources.pixelShader(dev)){
-   // Sampling the same surface while it is attached is prohibited. B2
-   // explicitly detaches only after acquisition; restore at scope exit.
-   if(texture==container.p){guard.preservedTargets=false;guard.check(dev->SetDepthStencilSurface(nullptr));}
-   if(SUCCEEDED(guard.restored)){
-    dev->SetRenderState(D3DRS_ZENABLE,FALSE);dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);
-    dev->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_POINT);dev->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_POINT);
-    const float x=width*.58f,y=height*.10f,r=width*.98f,b=y+height*.40f;
-    Vertex v[4]={{x,y,0,1,0xffffffff,0,0},{r,y,0,1,0xffffffff,1,0},{x,b,0,1,0xffffffff,0,1},{r,b,0,1,0xffffffff,1,1}},tri[6];appendQuad(tri,v);
-    const bool submitted=SUCCEEDED(dev->SetTexture(0,texture))&&SUCCEEDED(dev->SetPixelShader(depthResources.shader))&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,tri,sizeof(Vertex)));
-    guard.check(dev->SetPixelShader(nullptr));guard.check(dev->SetTexture(0,nullptr));
-    status=std::string("B2 ")+path+(submitted?" sample submitted; verify grayscale geometry":" sample failed")+caps;
-   }
-  }else status=(texture?"B2 shader unavailable":"B2 no sampleable texture/resolve failed")+caps;
+ }else if(mode==depth_probe::Mode::SourceAlpha){
+  status+=" sample="+std::to_string(probeTexture(dev,input.texture,true,width,height));
+ }else{
+  status+=" sample="+std::to_string(probeTexture(dev,input.texture,false,width,height));
  }
- depthStatus(status);depthLabel(dev,status+" | F7 next",width);return true;
+ // Always draw a non-depth, non-textured reference on the actual backbuffer.
+ const DWORD color=mode==depth_probe::Mode::A?0xff00e6ff:mode==depth_probe::Mode::SourceAlpha?0xffffb000:0xffe060ff;
+ const bool marker=probeSolid(dev,24,20,150,12,color);
+ depthStatus(status+" marker="+std::to_string(marker));
+ depthLabel(dev,status+" | F7 next",width);
+ return true;
 }
 HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* back,const D3DSURFACE_DESC& desc){
  const auto& state=plan.state;const auto& display=plan.display;const auto& notice=plan.notice;const auto& followState=plan.followState;
@@ -864,24 +874,42 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  guard.extraCount=std::max(1u,std::min<unsigned>(renderResources.caps.NumSimultaneousRTs,4))-1;
  for(unsigned i=0;i<guard.extraCount;++i){auto hr=dev->GetRenderTarget(i+1,&guard.extra[i]);if(FAILED(hr)&&hr!=D3DERR_NOTFOUND)return S_FALSE;}guard.captured=true;
  // The supplied chain is borrowed. Only GetBackBuffer's returned reference is released.
- const auto probe=depthMode.load();D3DSURFACE_DESC dd{};
+ const auto probe=depthMode.load();D3DSURFACE_DESC dd{},td{};
+ const bool depthDesc=guard.depth&&SUCCEEDED(guard.depth->GetDesc(&dd));
+ const bool targetDesc=SUCCEEDED(target->GetDesc(&td));
  const bool full=guard.viewport.X==0&&guard.viewport.Y==0&&guard.viewport.Width==desc.Width&&guard.viewport.Height==desc.Height&&guard.viewport.MinZ==0&&guard.viewport.MaxZ==1;
  bool extraBound=false;for(unsigned i=0;i<guard.extraCount;++i)extraBound=extraBound||guard.extra[i]!=nullptr;
- const bool matched=guard.depth&&SUCCEEDED(guard.depth->GetDesc(&dd))&&depth_probe::compatible(desc.Width,desc.Height,dd.Width,dd.Height,desc.MultiSampleType,dd.MultiSampleType,desc.MultiSampleQuality,dd.MultiSampleQuality,target==back,full)&&!extraBound;
- const bool preserve=(probe==depth_probe::Mode::A||probe==depth_probe::Mode::B2)&&matched;
- if(probe!=depth_probe::Mode::Off){
-  static std::string last;auto msg=std::string("Depth surfaces: target=")+std::to_string(target==back)+" viewport_full="+std::to_string(full)+" depth="+(guard.depth?depth_probe::description(dd):"none")+" back="+depth_probe::description(desc)+" compatible="+std::to_string(matched);
+ const bool active=probe!=depth_probe::Mode::Off;
+ const bool same=active&&depth_probe::sameObject(target,back);
+ const bool compatible=active&&depthDesc&&depth_probe::surfaceCompatible(desc.Width,desc.Height,dd.Width,dd.Height,desc.MultiSampleType,dd.MultiSampleType,desc.MultiSampleQuality,dd.MultiSampleQuality)&&full&&!extraBound;
+ const bool preserve=probe==depth_probe::Mode::A&&compatible&&same;
+ ProbeInput input;
+ if(active){
+  static std::string last;auto msg=std::string("Depth surfaces r2: raw_equal=")+std::to_string(target==back)+" com_equal="+std::to_string(same)+" viewport_full="+std::to_string(full)+" depth="+(depthDesc?depth_probe::description(dd):"none")+" current="+(targetDesc?depth_probe::description(td):"unknown")+" back="+depth_probe::description(desc)+" compatible="+std::to_string(compatible)+" mrt="+std::to_string(extraBound);
   if(last!=msg){last=msg;note(msg);}
  }
+ if(probe==depth_probe::Mode::B2)captureProbeDepth(dev,guard,dd,input);
+ if(probe==depth_probe::Mode::SourceAlpha){
+  const bool copied=targetDesc&&depthResources.captureAlpha(dev,target,td);
+  if(copied)input.texture=depthResources.alphaCopy;
+  input.status=copied?"B1 current target alpha (not verified Source depth)":"B1 no readable alpha target";
+ }
+ if(FAILED(restoration))return E_UNEXPECTED;
+ bool attached=preserve;
  if(back){if(preserve){guard.preservedTargets=true;}else{
- if(FAILED(dev->SetDepthStencilSurface(nullptr)))return E_FAIL;for(unsigned i=0;i<guard.extraCount;++i)if(FAILED(dev->SetRenderTarget(i+1,nullptr)))return E_FAIL;if(!checked(dev->SetRenderTarget(0,back),3,"SetRenderTarget"))return E_FAIL;D3DVIEWPORT9 vp{0,0,desc.Width,desc.Height,0,1};if(!checked(dev->SetViewport(&vp),10,"SetViewport"))return E_FAIL;}
+ if(FAILED(dev->SetDepthStencilSurface(nullptr)))return E_FAIL;for(unsigned i=0;i<guard.extraCount;++i)if(FAILED(dev->SetRenderTarget(i+1,nullptr)))return E_FAIL;if(!checked(dev->SetRenderTarget(0,back),3,"SetRenderTarget"))return E_FAIL;D3DVIEWPORT9 vp{0,0,desc.Width,desc.Height,0,1};if(!checked(dev->SetViewport(&vp),10,"SetViewport"))return E_FAIL;
+ if(probe==depth_probe::Mode::A&&compatible){
+  attached=SUCCEEDED(dev->SetDepthStencilSurface(guard.depth));
+  if(!attached)dev->SetDepthStencilSurface(nullptr);
+ }
+ }
  if(!checked(dev->BeginScene(),4,"BeginScene"))return E_FAIL;{guard.scene=true;
  dev->SetVertexShader(nullptr);dev->SetPixelShader(nullptr);dev->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
  dev->SetRenderState(D3DRS_FILLMODE,D3DFILL_SOLID);dev->SetRenderState(D3DRS_ZENABLE,FALSE);dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);dev->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);dev->SetRenderState(D3DRS_LIGHTING,FALSE);dev->SetRenderState(D3DRS_FOGENABLE,FALSE);dev->SetRenderState(D3DRS_STENCILENABLE,FALSE);dev->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);dev->SetRenderState(D3DRS_ALPHATESTENABLE,FALSE);dev->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);dev->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);dev->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);dev->SetRenderState(D3DRS_BLENDOP,D3DBLENDOP_ADD);dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,FALSE);dev->SetRenderState(D3DRS_COLORWRITEENABLE,15);dev->SetRenderState(D3DRS_SRGBWRITEENABLE,FALSE);
  for(auto stage:{D3DTSS_COLOROP,D3DTSS_ALPHAOP})dev->SetTextureStageState(0,stage,D3DTOP_MODULATE);
  dev->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);dev->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);dev->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);dev->SetTextureStageState(0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE);dev->SetTextureStageState(0,D3DTSS_TEXCOORDINDEX,0);dev->SetTextureStageState(0,D3DTSS_TEXTURETRANSFORMFLAGS,D3DTTFF_DISABLE);dev->SetTextureStageState(1,D3DTSS_COLOROP,D3DTOP_DISABLE);dev->SetTextureStageState(1,D3DTSS_ALPHAOP,D3DTOP_DISABLE);
  dev->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);dev->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);dev->SetSamplerState(0,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP);dev->SetSamplerState(0,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP);dev->SetSamplerState(0,D3DSAMP_SRGBTEXTURE,FALSE);
- if(drawDepthProbe(dev,probe,guard,desc,matched)){
+ if(drawDepthProbe(dev,probe,desc,attached,input)){
   auto hr=dev->EndScene();guard.scene=false;return hr;
  }
  if(cfg.enabled&&cfg.demo&&!preview&&!wallMode){auto banner=image(dev,"L4D2DangoMusic 1.2.0 DEMO - "+std::string(path?"SwapChain":"Device"));draw(dev,banner,16,16,std::min(1.f,desc.Width*.9f/std::max(banner.width,1)),1.f);}
@@ -982,6 +1010,7 @@ HRESULT WINAPI presentDraw(void*,const l4npresent::Draw* draw){
  if(hr==S_OK)++presentationCount;else if(FAILED(hr))++restoreErrors;return hr;
 }
 void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
+ if(depthMode.load()!=depth_probe::Mode::Off){static uint32_t last=~0u;if(last!=outcome){last=outcome;note("Depth probe broker outcome="+std::to_string(outcome));}}
  preparedPlan.reset();if(outcome==l4npresent::RestoreFailed)++restoreErrors;
 }
 HRESULT WINAPI presentCreated(void*,IDirect3DDevice9* d){cfg=*std::atomic_load(&settings);created(d);renderIdle=false;return S_OK;}
@@ -1795,7 +1824,7 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.0 ABCD active");
- note("Build flavor: v1.2.0 DEPTH PROBE A/B1/B2 (F7, starts OFF)");
+ note("Build flavor: v1.2.0 DEPTH PROBE A/B1/B2 round2 (F7, starts OFF)");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
