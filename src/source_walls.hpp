@@ -57,7 +57,7 @@ inline int __fastcall worldAndProps(void*,void*){return 0;}
 inline void* propFilterMethods[]={reinterpret_cast<void*>(&rejectEntity),reinterpret_cast<void*>(&worldAndProps)};
 struct Filter {void** methods=filterMethods;};
 enum class Query {Surface,Visibility,Camera};
-// Conservative visibility and motion both include collidable static props;
+// Visibility uses optical contents; motion uses physical contents. Both query static props;
 // dynamic entities remain excluded pending independent filter validation.
 inline bool query(void* object,Vec3 start,Vec3 end,trace::Result& output,Query kind,float radius=0){
  if(!object||!wall::finite(start)||!wall::finite(end)||!std::isfinite(radius)||radius<0||radius>32)return false;
@@ -65,7 +65,7 @@ inline bool query(void* object,Vec3 start,Vec3 end,trace::Result& output,Query k
  trace::GuardedResult guarded;Filter filter;
  if(kind!=Query::Surface)filter.methods=propFilterMethods;
  using Function=void(__thiscall*)(void*,const trace::Ray&,unsigned,void*,trace::Result*);
- auto table=*reinterpret_cast<void***>(object);reinterpret_cast<Function>(table[5])(object,ray,0x400b,&filter,&guarded.result);
+ auto table=*reinterpret_cast<void***>(object);reinterpret_cast<Function>(table[5])(object,ray,kind==Query::Visibility?trace::opticalMask:trace::physicalMask,&filter,&guarded.result);
  if(!guarded.intact()||!(kind==Query::Camera?trace::validHull(guarded.result,start,end,radius):trace::valid(guarded.result,start,end)))return false;
  output=guarded.result;return true;
 }

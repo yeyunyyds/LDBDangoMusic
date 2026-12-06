@@ -104,3 +104,6 @@ g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/runtime_demand_test.cpp -o buil
 ./build/runtime_demand_test
  g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/glyph_atlas_test.cpp -o build/glyph_atlas_test
  ./build/glyph_atlas_test
+
+g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/cinematic_capture_cache_test.cpp -o build/cinematic_capture_cache_test
+./build/cinematic_capture_cache_test

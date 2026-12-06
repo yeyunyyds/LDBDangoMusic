@@ -5,6 +5,7 @@
 #include "source_entity_profile.hpp"
 #include "source_entity_binding.hpp"
 #include "entity_inventory.hpp"
+#include "cinematic_capture_cache.hpp"
 #include "entity_follow.hpp"
 #include "gnome_follow.hpp"
 #include "json.hpp"
@@ -33,6 +34,7 @@ struct Reader {
 inline Reader reader;
 struct ClassInfo {std::string name;int id=-1;wire::Fields fields;bool schema=false;};
 inline std::map<uint32_t,ClassInfo> classes;inline std::map<int,std::string> models;
+inline cinematic::ExcludedClasses<profile::MaxNetworked> cinematicExcluded;
 inline void publish(Frame frame){std::atomic_store(&snapshot,std::make_shared<const Frame>(std::move(frame)));}
 inline void log(const std::string& text){source_camera::log("Entity inventory: "+text);}
 template<size_t N> bool bytes(HMODULE module,uint32_t rva,const uint8_t(&wanted)[N]){uint8_t actual[N];return reader.read(uint32_t(reinterpret_cast<uintptr_t>(module))+rva,actual,N)&&!std::memcmp(actual,wanted,N);}
@@ -86,9 +88,9 @@ inline std::string modelName(int index){
 inline void getterHint(Frame& frame,const char* kind,uint32_t fn){
  if(!fn||frame.getterHints.size()>=16||!source_camera::owns(reinterpret_cast<void*>(uintptr_t(fn)),source_camera::clientModule))return;uint8_t code[12];if(!reader.read(fn,code,sizeof(code)))return;char prefix[96];std::snprintf(prefix,sizeof(prefix),"%s client+0x%x bytes=",kind,fn-uint32_t(reinterpret_cast<uintptr_t>(source_camera::clientModule)));std::string hint=prefix;const char* digits="0123456789abcdef";for(auto c:code){hint+=digits[c>>4];hint+=digits[c&15];}if(std::find(frame.getterHints.begin(),frame.getterHints.end(),hint)==frame.getterHints.end())frame.getterHints.push_back(std::move(hint));
 }
-inline std::optional<Record> readRecord(unsigned i,const wire::Entry& entry,uint32_t net,Frame& frame,bool cinematicOnly=false){
+inline std::optional<Record> readRecord(unsigned i,const wire::Entry& entry,uint32_t net,Frame& frame,bool cinematicOnly=false,bool* excludedClass=nullptr){
  ++frame.occupied;auto h=wire::handle(i,entry.serial);if(!h)return {};Record r;r.index=i;r.serial=entry.serial;r.handle=*h;
- auto cls=classAddress(net);if(!cls){++frame.unknownClass;uint32_t getter=0;if(method(net,profile::ClassSlot,getter))getterHint(frame,"class",getter);return {};}auto it=classes.find(*cls);if(it==classes.end())it=classes.emplace(*cls,readClass(*cls)).first;const auto& info=it->second;if(info.name.empty()){++frame.unknownClass;return {};}r.className=info.name;r.classId=info.id;if(cinematicOnly&&!inventory::cinematicClass(r.className))return {};
+ auto cls=classAddress(net);if(!cls){++frame.unknownClass;uint32_t getter=0;if(method(net,profile::ClassSlot,getter))getterHint(frame,"class",getter);return {};}auto it=classes.find(*cls);if(it==classes.end())it=classes.emplace(*cls,readClass(*cls)).first;const auto& info=it->second;if(info.name.empty()){++frame.unknownClass;return {};}if(cinematicOnly&&!inventory::cinematicClass(info.name)){if(excludedClass)*excludedClass=true;return {};}r.className=info.name;r.classId=info.id;
  uint32_t fn;if(method(net,profile::DormantSlot,fn))r.dormant=wire::byteGetter(reader,fn,net);
  // The cached IsDormant bit is only a diagnostic comparison, not authority.
  uint32_t base=0,dataGetter=0;if(method(net,profile::DataBaseSlot,dataGetter)){auto b=wire::addressGetter(reader,dataGetter,net);if(b&&*b==entry.entity)base=*b;}
@@ -151,11 +153,19 @@ inline Frame captureCinematic(const GameCameraFrame& camera){
  struct Cache {uint32_t networkable;uint16_t dormant,padding;};
  std::array<Cache,profile::MaxNetworked> cache{};
  auto entryBase=uint32_t(int64_t(object)+profile::EntryBaseDelta);
- if(!reader.read(entryBase,entries.data(),sizeof(entries))||!reader.read(object+profile::CacheOffset,cache.data(),sizeof(cache)))return f;
- for(unsigned i=1;i<unsigned(std::min(highest+1,int(profile::MaxNetworked)));++i){
-  if(!entries[i].entity||!cache[i].networkable)continue;
-  auto record=readRecord(i,entries[i],cache[i].networkable,f,true);
-  if(record&&f.records.size()<128)f.records.push_back(std::move(*record));
+ const unsigned count=unsigned(std::min(highest+1,int(profile::MaxNetworked)));
+ if(!count)return f;
+ if(!reader.read(entryBase,entries.data(),count*sizeof(entries[0]))||!reader.read(object+profile::CacheOffset,cache.data(),count*sizeof(cache[0])))return f;
+ cinematicExcluded.begin(camera.epoch);
+ for(unsigned i=1;i<count&&f.records.size()<128;++i){
+  if(!entries[i].entity||!cache[i].networkable){cinematicExcluded.forget(i);continue;}
+  auto handle=wire::handle(i,entries[i].serial);if(!handle)continue;
+  if(cinematicExcluded.excludes(i,*handle,entries[i].entity,cache[i].networkable,camera.tick))continue;
+  bool excluded=false;
+  auto record=readRecord(i,entries[i],cache[i].networkable,f,true,&excluded);
+  if(excluded)cinematicExcluded.remember(i,*handle,entries[i].entity,cache[i].networkable,camera.tick);
+  else cinematicExcluded.forget(i);
+  if(record)f.records.push_back(std::move(*record));
  }
  return f;
 }
@@ -197,9 +207,9 @@ inline void onFrame(const GameCameraFrame& camera,bool followDemand=true)noexcep
  static bool wasFollowing=false;
  if(!following&&wasFollowing){nextFollow=0;std::atomic_store(&followSnapshot,std::make_shared<const Frame>());}
  wasFollowing=following;
- bool active=enabled.load()||browseRequested.load()||autoRequested.load()||cinematicRequested.load()||following;if(!active){if(wasEnabled){classes.clear();models.clear();bound=faulted=modelReady=false;bindingChecks.clear();list=modelInfo=nullptr;std::atomic_store(&followSnapshot,std::make_shared<const Frame>());Frame f;f.epoch=camera.epoch;f.tick=camera.tick;publish(std::move(f));}wasEnabled=false;return;}
+ bool active=enabled.load()||browseRequested.load()||autoRequested.load()||cinematicRequested.load()||following;if(!active){if(wasEnabled){cinematicExcluded={};classes.clear();models.clear();bound=faulted=modelReady=false;bindingChecks.clear();list=modelInfo=nullptr;std::atomic_store(&followSnapshot,std::make_shared<const Frame>());Frame f;f.epoch=camera.epoch;f.tick=camera.tick;publish(std::move(f));}wasEnabled=false;return;}
  const bool reset=resetRequested.exchange(false)||epoch!=camera.epoch;
- if(reset||!wasEnabled){classes.clear();models.clear();bound=faulted=modelReady=false;bindingChecks.clear();nextCapture=nextFollow=nextGnomeScan=nextAutomatic=0;if(reset)gnomeBridge={};epoch=camera.epoch;wasEnabled=true;}
+ if(reset||!wasEnabled){cinematicExcluded={};classes.clear();models.clear();bound=faulted=modelReady=false;bindingChecks.clear();nextCapture=nextFollow=nextGnomeScan=nextAutomatic=0;if(reset)gnomeBridge={};epoch=camera.epoch;wasEnabled=true;}
  auto automatic=std::atomic_load(&automaticRequest);if(automatic->enabled&&camera.tick>=nextAutomatic){nextAutomatic=camera.tick+33;auto frame=captureSelected(camera,*automatic,automatic->handle);std::atomic_store(&automaticSnapshot,std::make_shared<const Frame>(std::move(frame)));}
  if(following&&camera.tick>=nextFollow){nextFollow=camera.tick+33;captureFollow(camera,*request);}
  if((enabled.load()||browseRequested.load()||autoRequested.load())&&camera.tick>=nextCapture){nextCapture=camera.tick+200;capture(camera);}

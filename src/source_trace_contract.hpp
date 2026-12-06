@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <algorithm>
 namespace dango::trace {
+// Separate physical and optical queries. Keep the original surface mask for placement.
+inline constexpr unsigned physicalMask=0x400b, opticalMask=0x6081;
 struct alignas(16) AlignedVector {float x=0,y=0,z=0,w=0;};
 struct alignas(16) Ray {AlignedVector start,delta,offset,extents;uint32_t transform=0;uint8_t isRay=1,isSwept=0,padding[10]{};};
 struct Plane {Vec3 normal;float distance=0;uint8_t type=0,signbits=0,padding[2]{};};

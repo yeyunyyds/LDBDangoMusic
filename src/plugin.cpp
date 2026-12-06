@@ -1482,12 +1482,14 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
  // Compare final rendered view to the ABI view, independently of ownership.
  // If the engine overwrites later, report that rather than guessing new offsets.
  CameraPose rendered{};
- if(cameraPose(frame,rendered)){
+ const bool renderedValid=cameraPose(frame,rendered);
+ if(renderedValid&&(!cinematicLastViewMismatchLog||at-cinematicLastViewMismatchLog>=2000)){
   const float pitch=current.pitch*cinematic::pi/180.f,yaw=current.yaw*cinematic::pi/180.f;
   const Vec3 expected{std::cos(pitch)*std::cos(yaw),std::cos(pitch)*std::sin(yaw),-std::sin(pitch)};
   const float positionError=length(rendered.eye-current.eye);
-  const float angleError=std::acos(std::clamp(wall::dot(rendered.forward,expected),-1.f,1.f))*180.f/cinematic::pi;
-  if((positionError>4.f||angleError>1.5f)&&(!cinematicLastViewMismatchLog||at-cinematicLastViewMismatchLog>=2000)){
+  const float alignment=std::clamp(wall::dot(rendered.forward,expected),-1.f,1.f);
+  if(positionError>4.f||alignment<std::cos(1.5f*cinematic::pi/180.f)){
+   const float angleError=std::acos(alignment)*180.f/cinematic::pi;
    cinematicLastViewMismatchLog=at;note("AFK rendered/ABI pose mismatch distance="+std::to_string(positionError)+" angle="+std::to_string(angleError));
   }
  }
@@ -1591,7 +1593,7 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
   else cinematicBlockedSince=0;
   externalDirector.last=p;
  }
- const Vec3 panelEye=cameraPose(frame,rendered)?rendered.eye:current.eye;
+ const Vec3 panelEye=renderedValid?rendered.eye:current.eye;
  auto panelStyle=cinematicRecovery.active?cinematic::Style::Orbit:externalDirector.active;
  if(config->cinematicLyrics){
   if(cinematicGroundKey!=music->key||cinematicGroundGeneration!=music->generation||cinematicGroundEpoch!=actor.epoch){cinematicGround.reset();cinematicGroundKey=music->key;cinematicGroundGeneration=music->generation;cinematicGroundEpoch=actor.epoch;}
