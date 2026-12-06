@@ -1576,9 +1576,18 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
  const bool birdMode=externalDirector.active==cinematic::Style::Bird;
  cinematic::BirdDecision birdDecision{};
  if(birdMode){
+#if DANGO_NATIVE_QUERY_SHADOW
+  const bool sampleNative=(!cinematicBirdSample||at-cinematicBirdSample>=200)&&source_native_queries::sampleDue(frame.epoch,at);
+  source_native_queries::BatchCapture nativeBatch;
+  source_native_queries::CaptureScope nativeScope(sampleNative&&!source_native_queries::disabledBatch?&nativeBatch:nullptr);
+#endif
   if(!cinematicBirdSample||at-cinematicBirdSample>=200){
    cinematicBirdSample=at;
+#if DANGO_NATIVE_QUERY_SHADOW
+   auto sampleFrame=source_entities::captureCinematic(frame,sampleNative?std::optional<Vec3>{actor.center}:std::nullopt);
+#else
    auto sampleFrame=source_entities::captureCinematic(frame);
+#endif
    auto sight=[](Vec3 a,Vec3 b){trace::Result hit;return cinematicSightRay(a,b,hit)&&!hit.startSolid&&!hit.allSolid&&hit.fraction>=.999f;};
    cinematicBird.scene.sample(at,actor,sampleFrame,sight);
    if(cinematicBirdCombat!=cinematicBird.scene.combatHandle){cinematicBirdCombat=cinematicBird.scene.combatHandle;note(cinematicBirdCombat?"Bird combat focus selected":"Bird advance focus resumed");}
@@ -1588,6 +1597,9 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
   auto sight=[&](Vec3 a,Vec3 b){if(!sightBudget)return false;--sightBudget;trace::Result hit;return cinematicSightRay(a,b,hit)&&!hit.startSolid&&!hit.allSolid&&hit.fraction>=.999f;};
   auto space=[&](Vec3 a){unsigned count=0;for(Vec3 offset:{Vec3{32,0,0},Vec3{-32,0,0},Vec3{0,32,0},Vec3{0,-32,0},Vec3{0,0,32}})if(sight(a,a+offset))++count;return float(count)/5.f;};
   birdDecision=cinematicBird.update(at,dt,current,actor,cinematic::birdLens(frame),cinematicPathBlocked,cinematicPathClear,sight,space);
+#if DANGO_NATIVE_QUERY_SHADOW
+  if(sampleNative)nativeBatch.compare([](int kind){source_walls::Filter filter;if(kind!=1)filter.methods=source_walls::propFilterMethods;return filter;});
+#endif
   if(birdDecision.event)note(std::string("Bird ")+birdDecision.event+" distance="+std::to_string(length(current.eye-actor.center))+" target height="+std::to_string(birdDecision.pose.eye.z-actor.center.z)+" cap="+std::to_string(birdDecision.speedCap));
   if(birdDecision.native)action=cinematic::Recovery::Action::Native;else if(birdDecision.cut)action=cinematic::Recovery::Action::Cut;
  }else if(at>=cinematicRecovery.nextProbe){

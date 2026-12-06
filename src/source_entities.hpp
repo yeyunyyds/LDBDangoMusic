@@ -7,6 +7,7 @@
 #include "entity_inventory.hpp"
 #include "cinematic_capture_cache.hpp"
 #include "source_query_stats.hpp"
+#include "native_query_shadow.hpp"
 #include "entity_follow.hpp"
 #include "gnome_follow.hpp"
 #include "json.hpp"
@@ -146,7 +147,7 @@ inline Frame captureSelected(const GameCameraFrame& camera,const inventory::Foll
  return f;
 }
 // AFK-only class-filtered capture. No diagnostic publication or model lookup.
-inline Frame captureCinematic(const GameCameraFrame& camera){
+inline Frame captureCinematic(const GameCameraFrame& camera,[[maybe_unused]] std::optional<Vec3> shadowCenter={}){
  Frame f;if(!prepare(camera,f))return f;
  auto object=uint32_t(reinterpret_cast<uintptr_t>(list));
  int highest=-1;if(!wire::load(reader,object+profile::HighestOffset,highest)||highest< -1||highest>=4096)return f;
@@ -170,6 +171,17 @@ inline Frame captureCinematic(const GameCameraFrame& camera){
   else cinematicExcluded.forget(i);
   if(record){if(stats)++stats->records;f.records.push_back(std::move(*record));}
  }
+#if DANGO_NATIVE_QUERY_SHADOW
+ if(shadowCenter&&!source_native_queries::disabledSpatial){
+  std::vector<std::pair<uint32_t,uint32_t>> expected;
+  for(const auto& record:f.records){
+   if(record.index>=count||!record.networkOrigin||!record.dormant||*record.dormant||!record.health||*record.health<=0||!record.lifeState||*record.lifeState!=0||record.ghost.value_or(false))continue;
+   float range=record.team.value_or(0)==2?650.f:1400.f;
+   if(length(*record.networkOrigin+Vec3{0,0,38}-*shadowCenter)<range)expected.emplace_back(record.handle,entries[record.index].entity);
+  }
+  source_native_queries::spatialCompare(*shadowCenter,expected);
+ }
+#endif
  return f;
 }
 // Bounded player-only inventory for survivor takeover / spectator transitions.

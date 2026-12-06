@@ -1,0 +1,64 @@
+{
+  "engine": {
+    "sha256": "d451800729322f25bfc65d58a408edb4f4243a8ea8c26fabccbba4bc7ecc1db3",
+    "timestamp": 1794946460,
+    "image_size": "0x73f000"
+  },
+  "client": {
+    "sha256": "4d01ed9fb856d57ce549b8587c386f361083ee581b001295fac0eff4c835d52d",
+    "timestamp": 1794952363,
+    "image_size": "0x963000"
+  },
+  "trace": {
+    "object": "0x42fa5c",
+    "table": "0x3874b4",
+    "methods": {
+      "setup": {
+        "slot": 7,
+        "rva": "0x177df0",
+        "ret": "0x177ed2:c20c00"
+      },
+      "batch": {
+        "slot": 8,
+        "rva": "0x17a280",
+        "ret": "0x17a760:c21400",
+        "outside_fallback": "0x17a351"
+      },
+      "alloc": {
+        "slot": 19,
+        "rva": "0x17ada0",
+        "allocation_bytes": 1352,
+        "returned_subobject_offset": 4
+      },
+      "free": {
+        "slot": 20,
+        "rva": "0x178000",
+        "ret": "0x178013:c20400"
+      },
+      "enumerateBox": {
+        "slot": 10,
+        "rva": "0x177f80",
+        "ret": "0x177fcc:c20c00"
+      }
+    }
+  },
+  "partition": {
+    "factory": "0x1ee1f0",
+    "object": "0x6b6348",
+    "constructor": "0x1f1d00",
+    "table": "0x396a24",
+    "enumerateBox": {
+      "slot": 13,
+      "rva": "0x1ee320",
+      "ret": "0x1ee3e1:c21400"
+    },
+    "mask": 128
+  },
+  "runtime_dispatch_verified": false,
+  "notes": [
+    "Actual uploaded DLLs disassembled offline. Hashes match existing vendor profile.",
+    "EngineTrace box enumeration is slot 10, not 11 from earlier source-order inference; slot 11 is ray enumeration in this binary.",
+    "Partition object is zero-filled on disk and gets its vtable in constructor; do not read its vtable from raw file.",
+    "No client pointer conversion inferred. Same-callback raw pointer coverage is exploratory only."
+  ]
+}
