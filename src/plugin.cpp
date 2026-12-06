@@ -54,6 +54,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "netease_native.hpp"
 #include "camera_diagnostics.hpp"
 #include "source_camera.hpp"
+#include "depth_probe_d3d.hpp"
 #include "source_roster.hpp"
 #include "source_walls.hpp"
 #include "source_entities.hpp"
@@ -133,6 +134,23 @@ std::atomic<bool> syncResetRequested{false},displayResetRequested{false};std::at
 sync::Requests syncRequests;std::shared_ptr<const sync::Status> syncStatus=std::make_shared<sync::Status>();
 bool presentLogged[2]={false,false};uint64_t reportedErrors=0;bool drewPixels=false;
 void note(const std::string& message){if(logger)logger(LDB_HOST_LOG_INFO,message.c_str());}
+std::atomic<depth_probe::Mode> depthMode{depth_probe::Mode::Off};
+depth_probe::Resources depthResources;
+depth_probe::Heading depthHeading;
+std::string depthLastStatus;
+bool depthKeyHeld=false;
+const char* depthModeName(depth_probe::Mode mode){switch(mode){case depth_probe::Mode::A:return "A direct Z-test";case depth_probe::Mode::SourceAlpha:return "B1 Source alpha";case depth_probe::Mode::B2:return "B2 native depth texture";default:return "OFF";}}
+void depthStatus(const std::string& s){if(s!=depthLastStatus){depthLastStatus=s;note("Depth probe: "+s);}}
+void resetDepthProbe(){depthResources.clear();depthHeading.reset();depthLastStatus.clear();}
+void pollDepthProbe(){
+ const bool down=(GetAsyncKeyState(VK_F7)&0x8000)!=0;
+ if(down&&!depthKeyHeld&&!nativeHud.isOpen()){
+  auto mode=depth_probe::next(depthMode.load());depthMode=mode;resetDepthProbe();
+  note(std::string("Depth probe mode: ")+depthModeName(mode));
+  if(mode==depth_probe::Mode::SourceAlpha)note("Depth B1: native command r_depthoverlay 1; verify visual, then r_depthoverlay 0. No unverified material vtable calls.");
+ }
+ depthKeyHeld=down;
+}
 struct WorldAnchors {
  std::string key;uint32_t epoch=0;bool ready=false;int currentIndex=-1,previousIndex=-1;Vec3 current{},previous{},test{},lastEye{};LyricAnchorSlots slots;
  void reset(){slots.reset();ready=false;currentIndex=previousIndex=-1;key.clear();}
@@ -673,18 +691,21 @@ RenderResources renderResources;
 struct DrawGuard {
  IDirect3DDevice9* dev; IDirect3DStateBlock9* block=nullptr;
  IDirect3DSurface9 *target=nullptr,*depth=nullptr;
- IDirect3DSurface9* extra[3]={nullptr,nullptr,nullptr};unsigned extraCount=0;bool captured=false;bool scene=false;
+ IDirect3DSurface9* extra[3]={nullptr,nullptr,nullptr};unsigned extraCount=0;bool captured=false;bool scene=false;bool preservedTargets=false;
  HRESULT& restored;D3DVIEWPORT9 viewport{};
  explicit DrawGuard(IDirect3DDevice9* d,HRESULT& status):dev(d),restored(status){}
  void check(HRESULT hr) noexcept{if(FAILED(hr)&&SUCCEEDED(restored))restored=hr;}
  ~DrawGuard(){
   if(scene)check(dev->EndScene());
   if(block&&captured){
-   check(dev->SetDepthStencilSurface(nullptr));
-   for(unsigned i=0;i<extraCount;++i)check(dev->SetRenderTarget(i+1,nullptr));
-   check(dev->SetRenderTarget(0,target));
-   for(unsigned i=0;i<extraCount;++i)check(dev->SetRenderTarget(i+1,extra[i]));
-   check(dev->SetDepthStencilSurface(depth));check(block->Apply());check(dev->SetViewport(&viewport));
+   if(!preservedTargets){
+    check(dev->SetDepthStencilSurface(nullptr));
+    for(unsigned i=0;i<extraCount;++i)check(dev->SetRenderTarget(i+1,nullptr));
+    check(dev->SetRenderTarget(0,target));
+    for(unsigned i=0;i<extraCount;++i)check(dev->SetRenderTarget(i+1,extra[i]));
+    check(dev->SetDepthStencilSurface(depth));
+   }
+   check(block->Apply());check(dev->SetViewport(&viewport));
   }
   for(auto* surface:extra)if(surface)surface->Release();if(target)target->Release();if(depth)depth->Release();
  }
@@ -697,7 +718,7 @@ runtime_demand::Source sourceDemand(){
  const auto c=std::atomic_load(&settings);
  const auto follow=std::atomic_load(&followSettings);
  i.enabled=c->enabled;i.demo=c->demo;i.world=c->worldLyrics;
- i.preview=positionPreview.load();i.wallPreview=wallPositionPreview.load();i.followPreview=followPositionPreview.load();
+ i.preview=positionPreview.load()||depthMode.load()!=depth_probe::Mode::Off;i.wallPreview=wallPositionPreview.load();i.followPreview=followPositionPreview.load();
  i.sample=follow->sample;i.menu=nativeHud.isOpen();
  if(i.enabled&&!resetDisplayRevision.load()){
   const auto playback=playbackAvailability(*std::atomic_load(&snapshot),now());
@@ -737,7 +758,7 @@ bool prepareRender(IDirect3DDevice9* dev,const PresentInfo* present,RenderPlan& 
  auto& wallMode=plan.wallMode;wallMode=source_walls::enabled.load();
  auto& notice=plan.notice;notice=std::atomic_load(&menuNotice);
  auto& showNotice=plan.showNotice;const auto tick=uint64_t(now());showNotice=!notice->text.empty()&&tick>=notice->tick&&tick-notice->tick<2000;
- if(!cfg.enabled&&!preview&&!showNotice&&!nativeHud.isOpen()&&!followPositionPreview.load())return false;
+ if(depthMode.load()==depth_probe::Mode::Off&&!cfg.enabled&&!preview&&!showNotice&&!nativeHud.isOpen()&&!followPositionPreview.load())return false;
  if(lastWallMode!=wallMode){if(!wallMode)wallTextState.reset();lastWallMode=wallMode;++layoutGeneration;}
  if(lastPositionPreview!=preview){wallTextState.reset();++layoutGeneration;worldPeakEntries.clear();worldLyricLifecycle.reset();anchors.reset();playbackCursor={};lastPositionPreview=preview;}
  auto& followState=plan.followState;followState=std::atomic_load(&followSettings);if(lastFollowRevision!=followState->revision){entityPeakEntries.clear();entityLyricLifecycle.reset();lastFollowRevision=followState->revision;}
@@ -751,10 +772,83 @@ bool prepareRender(IDirect3DDevice9* dev,const PresentInfo* present,RenderPlan& 
  // original wall path while live lyrics are present; no D3D work otherwise.
  const bool wallPixels=wallMode&&(!cfg.wallLiveLyrics||display.lyrics||(build::diagnostics&&cfg.wallDebug));
  if(wallMode&&!wallPixels&&wallTextState.index>=0)wallTextState.reset();
- return preview||followPositionPreview.load()||showNotice||nativeHud.isOpen()||
+ return depthMode.load()!=depth_probe::Mode::Off||preview||followPositionPreview.load()||showNotice||nativeHud.isOpen()||
    (cfg.enabled&&(cfg.demo||wallPixels||display.metadata||display.lyrics||followState->sample||
     (build::diagnostics&&(cfg.debugOverlay||cfg.worldTestAnchor||cfg.wallDebug))));
  }catch(...){if(logger)logger(LDB_HOST_LOG_ERROR,"Lyric render preparation failed");return false;}
+}
+// The probe draws only in a matching, full-size main target. No game depth
+// writes, clears, format substitution, or additional render hooks.
+void depthLabel(IDirect3DDevice9* dev,const std::string& text,float width){
+ auto im=image(dev,text);if(im.texture)draw(dev,im,12,12,std::min(.7f,(width-24)/std::max(im.width,1)),1,0x99ffcc);
+}
+bool drawDepthProbe(IDirect3DDevice9* dev,depth_probe::Mode mode,DrawGuard& guard,const D3DSURFACE_DESC& desc,bool matched){
+ if(mode==depth_probe::Mode::Off)return false;
+ const float width=float(desc.Width),height=float(desc.Height);
+ if(mode==depth_probe::Mode::SourceAlpha){
+  depthStatus("B1 native overlay manual; material and shader entry points not verified");
+  depthLabel(dev,"B1: console r_depthoverlay 1 / 0 | F7 next",width);return true;
+ }
+ if(mode==depth_probe::Mode::A){
+  std::string status="A unavailable: no matching bound scene depth";
+  if(matched){
+   const auto camera=std::atomic_load(&source_camera::snapshot);CameraPose pose;
+   if(usableCamera(*camera,uint64_t(now()))&&cameraPose(*camera,pose)){
+    auto panel=depthHeading.update(*camera,pose);
+    auto im=image(dev,"DEPTH TEST - WORLD LYRICS");
+    panel.height=panel.width*im.height/std::max(im.width,1);
+    Vertex vertices[6];
+    if(im.texture&&wallVertices(vertices,panel,*camera,width,height,0xffffffff)){
+     remapUV(vertices,6,im.uv);
+     const bool stateOk=SUCCEEDED(dev->SetRenderState(D3DRS_ZENABLE,TRUE))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZFUNC,D3DCMP_LESSEQUAL));
+     bool drew=false;
+     if(stateOk&&SUCCEEDED(dev->SetTexture(0,im.texture)))drew=SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,vertices,sizeof(Vertex)));
+     status=drew?"A Z-test draw submitted; visually verify partial occlusion":"A depth draw failed";
+    }else status="A ready; panel outside current view";
+   }else status="A waiting for game camera";
+  }
+  dev->SetRenderState(D3DRS_ZENABLE,FALSE);depthStatus(status);depthLabel(dev,status+" | F7 next",width);return true;
+ }
+ depthResources.capabilities(dev);
+ const std::string caps=" INTZ="+std::to_string(depthResources.intzSupported)+" DF24="+std::to_string(depthResources.df24Supported)+" RESZ="+std::to_string(depthResources.reszSupported);
+ std::string status="B2 unavailable: no matching bound depth"+caps;
+ if(matched){
+  depth_probe::Ref<IDirect3DTexture9> container;
+  // IID_IDirect3DTexture9, declared locally to avoid an extra import library.
+  const GUID textureIID={0x85c31227,0x3de5,0x4f00,{0x9b,0x3a,0xf1,0x1a,0xc3,0x8c,0x18,0xb5}};
+  D3DSURFACE_DESC d{};guard.depth->GetDesc(&d);
+  IDirect3DTexture9* texture=nullptr;
+  if(depth_probe::depthFormat(d.Format)&&SUCCEEDED(guard.depth->GetContainer(textureIID,reinterpret_cast<void**>(&container.p)))&&container.p)texture=container.p;
+  const char* path="container";
+  if(!texture&&depthResources.resolveTexture(dev,d.Width,d.Height)){
+   // RESZ is an opt-in driver extension. Dummy draw writes neither color nor
+   // depth. Restore point size immediately; DrawGuard restores all other state.
+   DWORD oldPoint=0;
+   if(SUCCEEDED(dev->GetRenderState(D3DRS_POINTSIZE,&oldPoint))&&SUCCEEDED(dev->SetTexture(0,depthResources.resolved))){
+    Vertex dummy{0,0,0,1,0,0,0};
+    const bool ready=SUCCEEDED(dev->SetRenderState(D3DRS_COLORWRITEENABLE,0))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZENABLE,FALSE))&&SUCCEEDED(dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE));
+    bool resolved=false;
+    if(ready&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_POINTLIST,1,&dummy,sizeof(Vertex))))resolved=SUCCEEDED(dev->SetRenderState(D3DRS_POINTSIZE,0x7fa05000));
+    guard.check(dev->SetRenderState(D3DRS_POINTSIZE,oldPoint));guard.check(dev->SetRenderState(D3DRS_COLORWRITEENABLE,15));guard.check(dev->SetTexture(0,nullptr));
+    if(resolved){texture=depthResources.resolved;path="RESZ";}
+   }
+  }
+  if(texture&&depthResources.pixelShader(dev)){
+   // Sampling the same surface while it is attached is prohibited. B2
+   // explicitly detaches only after acquisition; restore at scope exit.
+   if(texture==container.p){guard.preservedTargets=false;guard.check(dev->SetDepthStencilSurface(nullptr));}
+   if(SUCCEEDED(guard.restored)){
+    dev->SetRenderState(D3DRS_ZENABLE,FALSE);dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);
+    dev->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_POINT);dev->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_POINT);
+    const float x=width*.58f,y=height*.10f,r=width*.98f,b=y+height*.40f;
+    Vertex v[4]={{x,y,0,1,0xffffffff,0,0},{r,y,0,1,0xffffffff,1,0},{x,b,0,1,0xffffffff,0,1},{r,b,0,1,0xffffffff,1,1}},tri[6];appendQuad(tri,v);
+    const bool submitted=SUCCEEDED(dev->SetTexture(0,texture))&&SUCCEEDED(dev->SetPixelShader(depthResources.shader))&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,tri,sizeof(Vertex)));
+    guard.check(dev->SetPixelShader(nullptr));guard.check(dev->SetTexture(0,nullptr));
+    status=std::string("B2 ")+path+(submitted?" sample submitted; verify grayscale geometry":" sample failed")+caps;
+   }
+  }else status=(texture?"B2 shader unavailable":"B2 no sampleable texture/resolve failed")+caps;
+ }
+ depthStatus(status);depthLabel(dev,status+" | F7 next",width);return true;
 }
 HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* back,const D3DSURFACE_DESC& desc){
  const auto& state=plan.state;const auto& display=plan.display;const auto& notice=plan.notice;const auto& followState=plan.followState;
@@ -770,13 +864,26 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  guard.extraCount=std::max(1u,std::min<unsigned>(renderResources.caps.NumSimultaneousRTs,4))-1;
  for(unsigned i=0;i<guard.extraCount;++i){auto hr=dev->GetRenderTarget(i+1,&guard.extra[i]);if(FAILED(hr)&&hr!=D3DERR_NOTFOUND)return S_FALSE;}guard.captured=true;
  // The supplied chain is borrowed. Only GetBackBuffer's returned reference is released.
- if(back){if(FAILED(dev->SetDepthStencilSurface(nullptr)))return E_FAIL;for(unsigned i=0;i<guard.extraCount;++i)if(FAILED(dev->SetRenderTarget(i+1,nullptr)))return E_FAIL;if(!checked(dev->SetRenderTarget(0,back),3,"SetRenderTarget"))return E_FAIL;D3DVIEWPORT9 vp{0,0,desc.Width,desc.Height,0,1};if(!checked(dev->SetViewport(&vp),10,"SetViewport"))return E_FAIL;
+ const auto probe=depthMode.load();D3DSURFACE_DESC dd{};
+ const bool full=guard.viewport.X==0&&guard.viewport.Y==0&&guard.viewport.Width==desc.Width&&guard.viewport.Height==desc.Height&&guard.viewport.MinZ==0&&guard.viewport.MaxZ==1;
+ bool extraBound=false;for(unsigned i=0;i<guard.extraCount;++i)extraBound=extraBound||guard.extra[i]!=nullptr;
+ const bool matched=guard.depth&&SUCCEEDED(guard.depth->GetDesc(&dd))&&depth_probe::compatible(desc.Width,desc.Height,dd.Width,dd.Height,desc.MultiSampleType,dd.MultiSampleType,desc.MultiSampleQuality,dd.MultiSampleQuality,target==back,full)&&!extraBound;
+ const bool preserve=(probe==depth_probe::Mode::A||probe==depth_probe::Mode::B2)&&matched;
+ if(probe!=depth_probe::Mode::Off){
+  static std::string last;auto msg=std::string("Depth surfaces: target=")+std::to_string(target==back)+" viewport_full="+std::to_string(full)+" depth="+(guard.depth?depth_probe::description(dd):"none")+" back="+depth_probe::description(desc)+" compatible="+std::to_string(matched);
+  if(last!=msg){last=msg;note(msg);}
+ }
+ if(back){if(preserve){guard.preservedTargets=true;}else{
+ if(FAILED(dev->SetDepthStencilSurface(nullptr)))return E_FAIL;for(unsigned i=0;i<guard.extraCount;++i)if(FAILED(dev->SetRenderTarget(i+1,nullptr)))return E_FAIL;if(!checked(dev->SetRenderTarget(0,back),3,"SetRenderTarget"))return E_FAIL;D3DVIEWPORT9 vp{0,0,desc.Width,desc.Height,0,1};if(!checked(dev->SetViewport(&vp),10,"SetViewport"))return E_FAIL;}
  if(!checked(dev->BeginScene(),4,"BeginScene"))return E_FAIL;{guard.scene=true;
  dev->SetVertexShader(nullptr);dev->SetPixelShader(nullptr);dev->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
  dev->SetRenderState(D3DRS_FILLMODE,D3DFILL_SOLID);dev->SetRenderState(D3DRS_ZENABLE,FALSE);dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);dev->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);dev->SetRenderState(D3DRS_LIGHTING,FALSE);dev->SetRenderState(D3DRS_FOGENABLE,FALSE);dev->SetRenderState(D3DRS_STENCILENABLE,FALSE);dev->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);dev->SetRenderState(D3DRS_ALPHATESTENABLE,FALSE);dev->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);dev->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);dev->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);dev->SetRenderState(D3DRS_BLENDOP,D3DBLENDOP_ADD);dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,FALSE);dev->SetRenderState(D3DRS_COLORWRITEENABLE,15);dev->SetRenderState(D3DRS_SRGBWRITEENABLE,FALSE);
  for(auto stage:{D3DTSS_COLOROP,D3DTSS_ALPHAOP})dev->SetTextureStageState(0,stage,D3DTOP_MODULATE);
  dev->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);dev->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);dev->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);dev->SetTextureStageState(0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE);dev->SetTextureStageState(0,D3DTSS_TEXCOORDINDEX,0);dev->SetTextureStageState(0,D3DTSS_TEXTURETRANSFORMFLAGS,D3DTTFF_DISABLE);dev->SetTextureStageState(1,D3DTSS_COLOROP,D3DTOP_DISABLE);dev->SetTextureStageState(1,D3DTSS_ALPHAOP,D3DTOP_DISABLE);
  dev->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);dev->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);dev->SetSamplerState(0,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP);dev->SetSamplerState(0,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP);dev->SetSamplerState(0,D3DSAMP_SRGBTEXTURE,FALSE);
+ if(drawDepthProbe(dev,probe,guard,desc,matched)){
+  auto hr=dev->EndScene();guard.scene=false;return hr;
+ }
  if(cfg.enabled&&cfg.demo&&!preview&&!wallMode){auto banner=image(dev,"L4D2DangoMusic 1.2.0 DEMO - "+std::string(path?"SwapChain":"Device"));draw(dev,banner,16,16,std::min(1.f,desc.Width*.9f/std::max(banner.width,1)),1.f);}
  auto camera=std::atomic_load(&source_camera::snapshot);const auto& gameFrame=*camera;CameraPose pose;
  bool cameraGood=usableCamera(gameFrame,now())&&cameraPose(gameFrame,pose);bool cameraValid=cfg.worldLyrics&&cameraGood;
@@ -828,17 +935,17 @@ bool load(const std::filesystem::path& pluginDirectory){try{directory=pluginDire
  note("L4D2DangoMusic 1.2.0 config="+path.u8string()+" mode="+(cfg.demo?"DEMO":"BLF/LX")+" port="+std::to_string(cfg.port)+" offsetMs="+std::to_string(cfg.offset)+" displayMode="+cfg.mode);
  note("Steam sync fix1: in-game SteamClient user/pipe lifecycle probes disabled");
  if(stopping.load())return FALSE;worker=reinterpret_cast<HANDLE>(_beginthreadex(nullptr,0,&musicWorkerMain,nullptr,0,nullptr));if(!worker){note("Music worker start failed");return FALSE;}return TRUE;}catch(const std::exception& e){if(logger)logger(LDB_HOST_LOG_ERROR,e.what());return FALSE;}catch(...){return FALSE;}}
-void WINAPI created(IDirect3DDevice9*){renderResources.release();nativeHud.release();wallTextState.reset();++deviceGeneration;anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();reportedErrors=0;drewPixels=false;note("L4D2DangoMusic device lifecycle: created/destroyed; textures cleared");}
-void WINAPI beforeReset(IDirect3DDevice9*,const D3DPRESENT_PARAMETERS*,BOOL){renderResources.release();nativeHud.beforeReset();wallTextState.reset();anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();}
+void WINAPI created(IDirect3DDevice9*){resetDepthProbe();renderResources.release();nativeHud.release();wallTextState.reset();++deviceGeneration;anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();reportedErrors=0;drewPixels=false;note("L4D2DangoMusic device lifecycle: created/destroyed; textures cleared");}
+void WINAPI beforeReset(IDirect3DDevice9*,const D3DPRESENT_PARAMETERS*,BOOL){resetDepthProbe();renderResources.release();nativeHud.beforeReset();wallTextState.reset();anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();}
 void WINAPI afterReset(IDirect3DDevice9*,HRESULT hr,BOOL){nativeHud.afterReset(hr);++deviceGeneration;reportedErrors=0;checked(hr,5,"Reset");note("L4D2DangoMusic Reset completed; textures will rebuild");}
-void WINAPI shutdown(){renderResources.release();nativeHud.shutdown();source_camera::frameListener=nullptr;source_walls::stop();source_entities::enabled=false;source_entities::browseRequested=false;source_entities::autoRequested=false;std::atomic_store(&source_entities::automaticRequest,std::make_shared<const inventory::FollowRequest>());std::atomic_store(&source_entities::followRequest,std::make_shared<const inventory::FollowRequest>());clear();}
+void WINAPI shutdown(){resetDepthProbe();renderResources.release();nativeHud.shutdown();source_camera::frameListener=nullptr;source_walls::stop();source_entities::enabled=false;source_entities::browseRequested=false;source_entities::autoRequested=false;std::atomic_store(&source_entities::automaticRequest,std::make_shared<const inventory::FollowRequest>());std::atomic_store(&source_entities::followRequest,std::make_shared<const inventory::FollowRequest>());clear();}
 }
 namespace {
 // Skip only after full preparation has observed the inactive edge and
 // released its resources. Settings/preview/notice/playback changes wake it.
 thread_local bool renderIdle=false;
 bool canSkipIdleRender(){
- if(!renderIdle)return false;
+ if(depthMode.load()!=depth_probe::Mode::Off||!renderIdle)return false;
  runtime_demand::IdleInput i;i.previouslyIdle=true;
  i.resetPending=displayResetRequested.load()||resetDisplayRevision.load();
  i.preview=positionPreview.load()||wallPositionPreview.load()||followPositionPreview.load();i.menu=nativeHud.isOpen();
@@ -863,7 +970,7 @@ BOOL WINAPI presentEnter(void*) noexcept {
 }
 void WINAPI presentLeave(void*) noexcept {lifetime::callbacks.fetch_sub(1);}
 HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
- nativeHud.pollHotkey(frame->device);
+ pollDepthProbe();nativeHud.pollHotkey(frame->device);
  if(canSkipIdleRender())return S_FALSE;
  preparedPlan.emplace();PresentInfo info{frame->path==l4npresent::ChainPresent,frame->chain};
  if(!prepareRender(frame->device,&info,*preparedPlan)){renderResources.release();renderIdle=true;return S_FALSE;}
@@ -1688,6 +1795,7 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.0 ABCD active");
+ note("Build flavor: v1.2.0 DEPTH PROBE A/B1/B2 (F7, starts OFF)");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif

@@ -1,7 +1,7 @@
-name: v1.2.0 core refactor verification
+name: v1.2.0 depth probe verification
 on:
   push:
-    branches: [dev/v1.2.0-core-refactor]
+    branches: [dev/v1.2.0-depth-probe]
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,20 +30,11 @@ jobs:
         run: bash scripts/build-mingw.sh
       - name: Verify integrated ABCD binary identity
         run: |
-          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b"
+          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b; assert b'DEPTH PROBE A/B1/B2' in b"
       - uses: actions/upload-artifact@v4
         with:
-          name: DangoMusic-v1.2.0-ABCD-x86
+          name: DangoMusic-v1.2.0-depth-probe-x86
           path: build/L4D2DangoMusic.dll
-          if-no-files-found: error
-      - name: Package exact integrated candidate
-        run: |
-          python3 scripts/package.py
-          (cd build/packages && sha256sum -c *.sha256)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DangoMusic-v1.2.0-ABCD-install
-          path: build/packages/
           if-no-files-found: error
   native-fixtures:
     runs-on: windows-latest

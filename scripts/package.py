@@ -27,6 +27,8 @@ def main():
         raise RuntimeError('Missing production build marker')
     if b'Build flavor: v1.2.0 ABCD active' not in blob or b'Native shadow tick:' in blob:
         raise RuntimeError('Expected the integrated ABCD build, not a shadow or baseline DLL')
+    if b'DEPTH PROBE A/B1/B2' in blob:
+        raise RuntimeError('Experimental depth probe cannot be packaged as stable')
     pe = struct.unpack_from('<I', blob, 0x3c)[0]
     if pe + 6 > len(blob) or blob[pe:pe+4] != b'PE\0\0' or struct.unpack_from('<H', blob, pe+4)[0] != 0x14c:
         raise RuntimeError('The install DLL must be Windows x86')
