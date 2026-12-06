@@ -1399,6 +1399,34 @@ void clearCinematicComposition(bool preserveGround=false){
  cinematicPanels={};cinematicDynamicPanel=false;cinematicVisibilityAt=0;
  if(!preserveGround){cinematicGround.reset();cinematicGroundKey.clear();auto previous=std::atomic_load(&cinematicLyricShot);if(previous->panels.ready||!previous->ground.empty())std::atomic_store(&cinematicLyricShot,std::make_shared<const CinematicLyricShot>());}
 }
+// Aggregate only while actively owning the AFK camera; no per-query timers or idle logs.
+struct AfkWorkWindow {
+ uint32_t epoch=0;uint64_t start=0,last=0,frames=0,peakTraces=0;
+ double elapsedUs=0,peakUs=0;
+ query_stats::Counts counts;
+};
+struct AfkWorkSample {
+ query_stats::Scope scope;
+ uint32_t epoch;uint64_t at;
+ std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();
+ AfkWorkSample(uint32_t e,uint64_t t):epoch(e),at(t){}
+ ~AfkWorkSample()noexcept{
+  try{
+   static thread_local AfkWorkWindow w;
+   const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-started).count();
+   if(w.epoch!=epoch||!w.start||at<w.last||at-w.last>1000){w={};w.epoch=epoch;w.start=at;}
+   w.last=at;++w.frames;w.elapsedUs+=us;w.peakUs=std::max(w.peakUs,us);
+   w.peakTraces=std::max(w.peakTraces,scope.data.traces());w.counts.add(scope.data);
+   if(at-w.start>=10000){
+    const auto& c=w.counts;
+    note("AFK work 10s frames="+std::to_string(w.frames)+" mean_us="+std::to_string(unsigned(w.elapsedUs/w.frames))+" max_us="+std::to_string(unsigned(w.peakUs))+
+     " hull="+std::to_string(c.physical)+" sight="+std::to_string(c.optical)+" surface="+std::to_string(c.surface)+" max_queries_frame="+std::to_string(w.peakTraces)+
+     " scans="+std::to_string(c.scans)+" slots="+std::to_string(c.slots)+" classified="+std::to_string(c.classified)+" excluded_hits="+std::to_string(c.skipped)+" records="+std::to_string(c.records));
+    w={};w.epoch=epoch;w.start=w.last=at;
+   }
+  }catch(...){}
+ }
+};
 void tickExternalCameraTest(const GameCameraFrame& frame){
  if(!externalCameraTest.load(std::memory_order_acquire))return;
  const auto pollAt=uint64_t(now());
@@ -1461,6 +1489,7 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
   return;
  }
  nextAfkIdlePoll=0;
+ AfkWorkSample work(frame.epoch,at);
  auto sample=readCinematicActor(frame,at);
  if(externalCameraLastFrame&&at-externalCameraLastFrame>500){externalDirector.reset();cinematicRecovery.reset();cinematicBird.reset();cinematicBirdSample=0;cinematicBirdCombat=0;recoveryGate.reset();cinematicTrackAt=0;cinematicBlockedSince=0;cameraActor.reset();cameraMotion.reset();cinematicLookaheadAt=0;cinematicLookaheadBlocked=false;cinematicPathBlocked=false;}
  externalCameraLastFrame=at;

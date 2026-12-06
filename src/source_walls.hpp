@@ -7,6 +7,7 @@
 #include "wall_scene.hpp"
 #include "lyrics_settings.hpp"
 #include "runtime_demand.hpp"
+#include "source_query_stats.hpp"
 namespace source_walls {
 using namespace dango;
 using Item=wallscene::Item;
@@ -65,6 +66,7 @@ inline bool query(void* object,Vec3 start,Vec3 end,trace::Result& output,Query k
  trace::GuardedResult guarded;Filter filter;
  if(kind!=Query::Surface)filter.methods=propFilterMethods;
  using Function=void(__thiscall*)(void*,const trace::Ray&,unsigned,void*,trace::Result*);
+ if(auto* stats=query_stats::active){if(kind==Query::Camera)++stats->physical;else if(kind==Query::Visibility)++stats->optical;else ++stats->surface;}
  auto table=*reinterpret_cast<void***>(object);reinterpret_cast<Function>(table[5])(object,ray,kind==Query::Visibility?trace::opticalMask:trace::physicalMask,&filter,&guarded.result);
  if(!guarded.intact()||!(kind==Query::Camera?trace::validHull(guarded.result,start,end,radius):trace::valid(guarded.result,start,end)))return false;
  output=guarded.result;return true;

@@ -107,3 +107,6 @@ g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/runtime_demand_test.cpp -o buil
 
 g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/cinematic_capture_cache_test.cpp -o build/cinematic_capture_cache_test
 ./build/cinematic_capture_cache_test
+
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/source_query_experiments_test.cpp -o build/source_query_experiments_test
+./build/source_query_experiments_test

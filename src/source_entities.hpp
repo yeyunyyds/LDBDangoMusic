@@ -6,6 +6,7 @@
 #include "source_entity_binding.hpp"
 #include "entity_inventory.hpp"
 #include "cinematic_capture_cache.hpp"
+#include "source_query_stats.hpp"
 #include "entity_follow.hpp"
 #include "gnome_follow.hpp"
 #include "json.hpp"
@@ -157,15 +158,17 @@ inline Frame captureCinematic(const GameCameraFrame& camera){
  if(!count)return f;
  if(!reader.read(entryBase,entries.data(),count*sizeof(entries[0]))||!reader.read(object+profile::CacheOffset,cache.data(),count*sizeof(cache[0])))return f;
  cinematicExcluded.begin(camera.epoch);
+ auto* stats=query_stats::active;if(stats){++stats->scans;stats->slots+=count-1;}
  for(unsigned i=1;i<count&&f.records.size()<128;++i){
   if(!entries[i].entity||!cache[i].networkable){cinematicExcluded.forget(i);continue;}
   auto handle=wire::handle(i,entries[i].serial);if(!handle)continue;
-  if(cinematicExcluded.excludes(i,*handle,entries[i].entity,cache[i].networkable,camera.tick))continue;
+  if(cinematicExcluded.excludes(i,*handle,entries[i].entity,cache[i].networkable,camera.tick)){if(stats)++stats->skipped;continue;}
+  if(stats)++stats->classified;
   bool excluded=false;
   auto record=readRecord(i,entries[i],cache[i].networkable,f,true,&excluded);
   if(excluded)cinematicExcluded.remember(i,*handle,entries[i].entity,cache[i].networkable,camera.tick);
   else cinematicExcluded.forget(i);
-  if(record)f.records.push_back(std::move(*record));
+  if(record){if(stats)++stats->records;f.records.push_back(std::move(*record));}
  }
  return f;
 }
