@@ -7,7 +7,7 @@
 #include "entity_inventory.hpp"
 #include "cinematic_capture_cache.hpp"
 #include "source_query_stats.hpp"
-#include "native_query_shadow.hpp"
+#include "native_query_runtime.hpp"
 #include "entity_follow.hpp"
 #include "gnome_follow.hpp"
 #include "json.hpp"
@@ -147,7 +147,7 @@ inline Frame captureSelected(const GameCameraFrame& camera,const inventory::Foll
  return f;
 }
 // AFK-only class-filtered capture. No diagnostic publication or model lookup.
-inline Frame captureCinematic(const GameCameraFrame& camera,[[maybe_unused]] std::optional<Vec3> shadowCenter={}){
+inline Frame captureCinematic(const GameCameraFrame& camera,std::optional<Vec3> spatialCenter={}){
  Frame f;if(!prepare(camera,f))return f;
  auto object=uint32_t(reinterpret_cast<uintptr_t>(list));
  int highest=-1;if(!wire::load(reader,object+profile::HighestOffset,highest)||highest< -1||highest>=4096)return f;
@@ -160,10 +160,20 @@ inline Frame captureCinematic(const GameCameraFrame& camera,[[maybe_unused]] std
  if(!reader.read(entryBase,entries.data(),count*sizeof(entries[0]))||!reader.read(object+profile::CacheOffset,cache.data(),count*sizeof(cache[0])))return f;
  cinematicExcluded.begin(camera.epoch);
  auto* stats=query_stats::active;if(stats){++stats->scans;stats->slots+=count-1;}
+ auto& gate=source_native_queries::spatialGate;gate.begin(camera.epoch);
+ source_native_queries::SpatialCollector nearby;
+ const bool spatial=spatialCenter&&source_native_queries::spatialCollect(*spatialCenter,nearby);
+ const bool audit=spatial&&gate.audit(camera.tick);
+ const bool filtered=spatial&&!audit;
+ if(stats&&audit)++stats->spatialAudits;
  for(unsigned i=1;i<count&&f.records.size()<128;++i){
   if(!entries[i].entity||!cache[i].networkable){cinematicExcluded.forget(i);continue;}
   auto handle=wire::handle(i,entries[i].serial);if(!handle)continue;
   if(cinematicExcluded.excludes(i,*handle,entries[i].entity,cache[i].networkable,camera.tick)){if(stats)++stats->skipped;continue;}
+  // A's negative cache remains the first cheap rejection. D narrows the
+  // remaining candidates before class/property reads. Keep player slots as
+  // a conservative exception and preserve original slot order/serial checks.
+  if(filtered&&i>64&&!source_native_queries::spatialContains(nearby,entries[i].entity)){if(stats)++stats->spatialFiltered;continue;}
   if(stats)++stats->classified;
   bool excluded=false;
   auto record=readRecord(i,entries[i],cache[i].networkable,f,true,&excluded);
@@ -171,17 +181,20 @@ inline Frame captureCinematic(const GameCameraFrame& camera,[[maybe_unused]] std
   else cinematicExcluded.forget(i);
   if(record){if(stats)++stats->records;f.records.push_back(std::move(*record));}
  }
-#if DANGO_NATIVE_QUERY_SHADOW
- if(shadowCenter&&!source_native_queries::disabledSpatial){
-  std::vector<std::pair<uint32_t,uint32_t>> expected;
+ if(audit){
+  unsigned expected=0,missing=0;
   for(const auto& record:f.records){
-   if(record.index>=count||!record.networkOrigin||!record.dormant||*record.dormant||!record.health||*record.health<=0||!record.lifeState||*record.lifeState!=0||record.ghost.value_or(false))continue;
-   float range=record.team.value_or(0)==2?650.f:1400.f;
-   if(length(*record.networkOrigin+Vec3{0,0,38}-*shadowCenter)<range)expected.emplace_back(record.handle,entries[record.index].entity);
+   if(!record.networkOrigin||!wall::finite(*record.networkOrigin)||!record.dormant||*record.dormant||!record.health||*record.health<=0||!record.lifeState||*record.lifeState!=0)continue;
+   const bool survivor=record.team.value_or(0)==2;
+   if(!survivor&&record.ghost.value_or(false))continue;
+   if(length(*record.networkOrigin+Vec3{0,0,38}-*spatialCenter)>=(survivor?650.f:1400.f))continue;
+   ++expected;
+   if(!source_native_queries::spatialContains(nearby,entries[record.index].entity))++missing;
   }
-  source_native_queries::spatialCompare(*shadowCenter,expected);
+  const bool wasTrusted=gate.trusted;gate.checked(camera.tick,expected,missing);
+  if(missing)log("Native spatial active: coverage mismatch "+std::to_string(missing)+"/"+std::to_string(expected)+"; using full scan");
+  else if(!wasTrusted&&gate.trusted)log("Native spatial active: coverage verified "+std::to_string(expected)+"; using regional candidates");
  }
-#endif
  return f;
 }
 // Bounded player-only inventory for survivor takeover / spectator transitions.

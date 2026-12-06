@@ -1,7 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#define DANGO_NATIVE_QUERY_SHADOW 1
-#include "native_query_shadow.hpp"
+#include "native_query_runtime.hpp"
 #include <stdexcept>
 #include <iostream>
 using namespace dango;

@@ -8,7 +8,7 @@
 #include "lyrics_settings.hpp"
 #include "runtime_demand.hpp"
 #include "source_query_stats.hpp"
-#include "native_query_shadow.hpp"
+#include "native_query_runtime.hpp"
 namespace source_walls {
 using namespace dango;
 using Item=wallscene::Item;
@@ -64,26 +64,21 @@ enum class Query {Surface,Visibility,Camera};
 inline bool query(void* object,Vec3 start,Vec3 end,trace::Result& output,Query kind,float radius=0){
  if(!object||!wall::finite(start)||!wall::finite(end)||!std::isfinite(radius)||radius<0||radius>32)return false;
  auto ray=kind==Query::Camera?trace::hull(start,end,radius):trace::ray(start,end);
- trace::GuardedResult guarded;Filter filter;
+ Filter filter;
  if(kind!=Query::Surface)filter.methods=propFilterMethods;
  using Function=void(__thiscall*)(void*,const trace::Ray&,unsigned,void*,trace::Result*);
  if(auto* stats=query_stats::active){if(kind==Query::Camera)++stats->physical;else if(kind==Query::Visibility)++stats->optical;else ++stats->surface;}
  const unsigned mask=kind==Query::Visibility?trace::opticalMask:trace::physicalMask;
-#if DANGO_NATIVE_QUERY_SHADOW
- auto* sample=source_native_queries::capture;
- const bool measuring=sample&&sample->count<sample->samples.size();
- const auto began=measuring?source_native_queries::Clock::now():source_native_queries::Clock::time_point{};
-#endif
- auto table=*reinterpret_cast<void***>(object);reinterpret_cast<Function>(table[5])(object,ray,mask,&filter,&guarded.result);
-#if DANGO_NATIVE_QUERY_SHADOW
- const double directUs=measuring?source_native_queries::micros(began):0;
-#endif
- if(!guarded.intact()||!(kind==Query::Camera?trace::validHull(guarded.result,start,end,radius):trace::valid(guarded.result,start,end)))return false;
- output=guarded.result;
-#if DANGO_NATIVE_QUERY_SHADOW
- if(measuring)sample->record(object,start,end,kind==Query::Camera?radius:0,mask,kind==Query::Surface?1:0,output,directUs);
-#endif
- return true;
+ auto direct=[&](trace::Result& result){
+  trace::GuardedResult guarded;
+  auto table=*reinterpret_cast<void***>(object);reinterpret_cast<Function>(table[5])(object,ray,mask,&filter,&guarded.result);
+  if(auto* stats=query_stats::active)++stats->directQueries;
+  if(!guarded.intact()||!(kind==Query::Camera?trace::validHull(guarded.result,start,end,radius):trace::valid(guarded.result,start,end)))return false;
+  result=guarded.result;return true;
+ };
+ if(kind!=Query::Surface&&source_native_queries::activeBatch&&
+    source_native_queries::activeBatch->query(object,start,end,kind==Query::Camera?radius:0,ray,mask,&filter,output,direct))return true;
+ return direct(output);
 }
 inline bool castSight(void* object,Vec3 start,Vec3 end,trace::Result& output){return query(object,start,end,output,Query::Visibility);}
 inline bool castHull(void* object,Vec3 start,Vec3 end,trace::Result& output,float radius=5){return query(object,start,end,output,Query::Camera,radius);}

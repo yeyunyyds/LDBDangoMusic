@@ -8,7 +8,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 
 
 def main():
@@ -25,6 +25,8 @@ def main():
         raise RuntimeError('Diagnostics are archived and cannot be packaged on main')
     if not diagnostic_blob and b'DANGO_PRODUCTION_NO_DIAGNOSTICS' not in blob:
         raise RuntimeError('Missing production build marker')
+    if b'Build flavor: v1.2.0 ABCD active' not in blob or b'Native shadow tick:' in blob:
+        raise RuntimeError('Expected the integrated ABCD build, not a shadow or baseline DLL')
     pe = struct.unpack_from('<I', blob, 0x3c)[0]
     if pe + 6 > len(blob) or blob[pe:pe+4] != b'PE\0\0' or struct.unpack_from('<H', blob, pe+4)[0] != 0x14c:
         raise RuntimeError('The install DLL must be Windows x86')

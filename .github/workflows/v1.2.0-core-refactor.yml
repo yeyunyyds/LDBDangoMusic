@@ -28,27 +28,22 @@ jobs:
         env:
           DANGO_CXX: i686-w64-mingw32-g++-posix
         run: bash scripts/build-mingw.sh
-      - name: Verify baseline binary identity
+      - name: Verify integrated ABCD binary identity
         run: |
-          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: core-refactor A baseline-v2' in b; assert b'Native shadow tick:' not in b"
+          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b"
       - uses: actions/upload-artifact@v4
         with:
-          name: DangoMusic-v1.2.0-dev-x86
+          name: DangoMusic-v1.2.0-ABCD-x86
           path: build/L4D2DangoMusic.dll
           if-no-files-found: error
-      - name: Build isolated native-query shadow plugin
-        env:
-          DANGO_CXX: i686-w64-mingw32-g++-posix
-          DANGO_NATIVE_QUERY_SHADOW: 1
-          DANGO_PLUGIN_ONLY: 1
-        run: bash scripts/build-mingw.sh
-      - name: Verify shadow binary identity
+      - name: Package exact integrated candidate
         run: |
-          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: core-refactor C native-query-shadow-v2' in b; assert b'Native shadow tick:' in b; assert b'Native batch shadow:' in b; assert b'Native spatial shadow:' in b"
+          python3 scripts/package.py
+          (cd build/packages && sha256sum -c *.sha256)
       - uses: actions/upload-artifact@v4
         with:
-          name: DangoMusic-v1.2.0-native-query-shadow-x86
-          path: build/L4D2DangoMusic.dll
+          name: DangoMusic-v1.2.0-ABCD-install
+          path: build/packages/
           if-no-files-found: error
   native-fixtures:
     runs-on: windows-latest

@@ -110,3 +110,6 @@ g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/cinematic_capture_cache_test.cp
 
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/source_query_experiments_test.cpp -o build/source_query_experiments_test
 ./build/source_query_experiments_test
+
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/native_query_policy_test.cpp -o build/native_query_policy_test
+./build/native_query_policy_test
