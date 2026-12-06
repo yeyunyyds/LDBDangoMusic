@@ -30,10 +30,10 @@ jobs:
         run: bash scripts/build-mingw.sh
       - name: Verify integrated ABCD binary identity
         run: |
-          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b; assert b'DEPTH PROBE A/B1/B2 round2' in b"
+          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b; assert b'DEPTH PROBE A2 LDGF boundary r3' in b"
       - uses: actions/upload-artifact@v4
         with:
-          name: DangoMusic-v1.2.0-depth-probe-r2-x86
+          name: DangoMusic-v1.2.0-depth-probe-r3-x86
           path: build/L4D2DangoMusic.dll
           if-no-files-found: error
   native-fixtures:

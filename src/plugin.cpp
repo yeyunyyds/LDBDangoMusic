@@ -55,6 +55,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "camera_diagnostics.hpp"
 #include "source_camera.hpp"
 #include "depth_probe_d3d.hpp"
+#include "early_depth_probe.hpp"
 #include "source_roster.hpp"
 #include "source_walls.hpp"
 #include "source_entities.hpp"
@@ -139,9 +140,9 @@ depth_probe::Resources depthResources;
 depth_probe::Heading depthHeading;
 std::string depthLastStatus;
 bool depthKeyHeld=false;
-const char* depthModeName(depth_probe::Mode mode){switch(mode){case depth_probe::Mode::A:return "A direct Z-test";case depth_probe::Mode::SourceAlpha:return "B1 Source alpha";case depth_probe::Mode::B2:return "B2 native depth texture";default:return "OFF";}}
+const char* depthModeName(depth_probe::Mode mode){switch(mode){case depth_probe::Mode::A2Viewport:return "A2V pre-viewport";case depth_probe::Mode::A2Target:return "A2R pre-target";case depth_probe::Mode::A2Clear:return "A2C pre-depth-clear";case depth_probe::Mode::A:return "A direct Z-test";case depth_probe::Mode::SourceAlpha:return "B1 Source alpha";case depth_probe::Mode::B2:return "B2 native depth texture";default:return "OFF";}}
 void depthStatus(const std::string& s){if(s!=depthLastStatus){depthLastStatus=s;note("Depth probe: "+s);}}
-void resetDepthProbe(){depthResources.clear();depthHeading.reset();depthLastStatus.clear();}
+void resetDepthProbe(){early_depth::disarm();depthResources.clear();depthHeading.reset();depthLastStatus.clear();}
 void pollDepthProbe(){
  const bool down=(GetAsyncKeyState(VK_F7)&0x8000)!=0;
  if(down&&!depthKeyHeld&&!nativeHud.isOpen()){
@@ -828,7 +829,9 @@ bool drawDepthProbe(IDirect3DDevice9* dev,depth_probe::Mode mode,const D3DSURFAC
  if(mode==depth_probe::Mode::Off)return false;
  const float width=float(desc.Width),height=float(desc.Height);
  std::string status=input.status;
- if(mode==depth_probe::Mode::A){
+ if(depth_probe::early(mode)){
+  status=early_depth::label();
+ }else if(mode==depth_probe::Mode::A){
   const auto camera=std::atomic_load(&source_camera::snapshot);CameraPose pose;
   status=attached?"A depth attached; waiting for game camera":"A no compatible attached depth; control only";
   if(usableCamera(*camera,uint64_t(now()))&&cameraPose(*camera,pose)){
@@ -854,7 +857,7 @@ bool drawDepthProbe(IDirect3DDevice9* dev,depth_probe::Mode mode,const D3DSURFAC
   status+=" sample="+std::to_string(probeTexture(dev,input.texture,false,width,height));
  }
  // Always draw a non-depth, non-textured reference on the actual backbuffer.
- const DWORD color=mode==depth_probe::Mode::A?0xff00e6ff:mode==depth_probe::Mode::SourceAlpha?0xffffb000:0xffe060ff;
+ const DWORD color=depth_probe::early(mode)?0xff40e0ff:mode==depth_probe::Mode::A?0xff00e6ff:mode==depth_probe::Mode::SourceAlpha?0xffffb000:0xffe060ff;
  const bool marker=probeSolid(dev,24,20,150,12,color);
  depthStatus(status+" marker="+std::to_string(marker));
  depthLabel(dev,status+" | F7 next",width);
@@ -991,6 +994,7 @@ bool canSkipIdleRender(){
 }
 l4npresent::Endpoint presentEndpoint;
 thread_local std::optional<RenderPlan> preparedPlan;
+thread_local IDirect3DDevice9* earlyFrameDevice=nullptr;
 BOOL WINAPI presentEnter(void*) noexcept {
  if(lifetime::closing.load())return FALSE;
  lifetime::callbacks.fetch_add(1);
@@ -998,7 +1002,8 @@ BOOL WINAPI presentEnter(void*) noexcept {
 }
 void WINAPI presentLeave(void*) noexcept {lifetime::callbacks.fetch_sub(1);}
 HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
- pollDepthProbe();nativeHud.pollHotkey(frame->device);
+ auto earlyReport=early_depth::endFrame();if(!earlyReport.empty())note(earlyReport);
+ earlyFrameDevice=frame->device;pollDepthProbe();nativeHud.pollHotkey(frame->device);
  if(canSkipIdleRender())return S_FALSE;
  preparedPlan.emplace();PresentInfo info{frame->path==l4npresent::ChainPresent,frame->chain};
  if(!prepareRender(frame->device,&info,*preparedPlan)){renderResources.release();renderIdle=true;return S_FALSE;}
@@ -1012,6 +1017,7 @@ HRESULT WINAPI presentDraw(void*,const l4npresent::Draw* draw){
 void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
  if(depthMode.load()!=depth_probe::Mode::Off){static uint32_t last=~0u;if(last!=outcome){last=outcome;note("Depth probe broker outcome="+std::to_string(outcome));}}
  preparedPlan.reset();if(outcome==l4npresent::RestoreFailed)++restoreErrors;
+ try{if(outcome!=l4npresent::RestoreFailed&&!lifetime::closing.load())early_depth::arm(earlyFrameDevice,depthMode.load());else early_depth::disarm();}catch(...){early_depth::disarm();}earlyFrameDevice=nullptr;
 }
 HRESULT WINAPI presentCreated(void*,IDirect3DDevice9* d){cfg=*std::atomic_load(&settings);created(d);renderIdle=false;return S_OK;}
 HRESULT WINAPI presentBeforeReset(void*,IDirect3DDevice9* d,const D3DPRESENT_PARAMETERS* p,BOOL ex){beforeReset(d,p,ex);return S_OK;}
@@ -1824,7 +1830,7 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.0 ABCD active");
- note("Build flavor: v1.2.0 DEPTH PROBE A/B1/B2 round2 (F7, starts OFF)");
+ note("Build flavor: v1.2.0 DEPTH PROBE A2 LDGF boundary r3 (F7, starts OFF)");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
