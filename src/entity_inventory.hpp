@@ -1,6 +1,7 @@
 #pragma once
 #include "world_camera.hpp"
 #include <optional>
+#include <array>
 #include <string>
 #include <vector>
 namespace dango::inventory {
@@ -9,6 +10,9 @@ struct Record {
  std::optional<bool> dormant,isCarryable;std::optional<Vec3> networkOrigin,networkAngles;
  std::optional<int> team,modelIndex,worldModelIndex,effects,character,health,zombieClass;std::optional<uint8_t> lifeState;std::optional<uint32_t> owner,weaponOwner,activeWeapon,viewModel,parent,observerTarget;
  std::optional<uint8_t> parentAttachment;
+ // Only a verified game-thread render producer may set this absolute transform.
+ // Network transforms must never be labelled as interpolated render poses.
+ std::optional<std::array<float,12>> renderWorld;
  std::optional<Vec3> aimAngles;std::optional<bool> ghost,incapacitated;std::optional<uint32_t> controlAttacker;
 };
 inline bool cinematicClass(const std::string& name){

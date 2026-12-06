@@ -246,7 +246,7 @@ std::wstring wide(const std::string& s){int n=MultiByteToWideChar(CP_UTF8,MB_ERR
 struct Image {IDirect3DTexture9* texture=nullptr;int width=0,height=0;IDirect3DTexture9* halo=nullptr;float advance=0;glyphatlas::UV uv{},haloUv{};};
 struct CachedImage {Image image;uint64_t used=0;size_t bytes=0;};
 std::map<std::string,CachedImage> cache;
-uint64_t glyphUse=0;size_t glyphBytes=0;
+uint64_t glyphUse=0,glyphCacheGeneration=0;size_t glyphBytes=0;
 struct AtlasPage {IDirect3DTexture9* texture=nullptr;glyphatlas::Shelf shelf;};
 std::vector<AtlasPage> atlasPages;
 bool atlasUnavailable=false;
@@ -312,7 +312,7 @@ IDirect3DTexture9* uploadGlyph(IDirect3DDevice9* dev,int width,int height,const 
  texture->UnlockRect();return texture;
 }
 void releaseImage(const Image& im){if(im.texture)im.texture->Release();if(im.halo)im.halo->Release();}
-void clear(){for(auto& pair:cache)releaseImage(pair.second.image);cache.clear();glyphBytes=0;clearAtlas();}
+void clear(){for(auto& pair:cache)releaseImage(pair.second.image);cache.clear();glyphBytes=0;++glyphCacheGeneration;clearAtlas();}
 // Only evict between frames, when no draw holds a borrowed Image.
 void trimGlyphCache(){constexpr size_t maxBytes=64u*1024u*1024u;constexpr size_t maxEntries=2048;
  if(cache.size()<=maxEntries&&glyphBytes<=maxBytes)return;
@@ -386,15 +386,20 @@ void styled(IDirect3DDevice9* dev,Image im,float x,float y,float scale,float alp
 // Next-sentence warmup is bounded by both misses and elapsed CPU time.
 void warmNextGlyphs(IDirect3DDevice9* dev,const State& state,int index){
  if(index<0||index+1>=int(state.timeline.size()))return;
+ struct Warm {std::string key;uint64_t generation=0,cacheGeneration=0;int index=-1;bool translated=false;size_t cursor=0;std::vector<std::string> glyphs;};
+ static Warm warm;
+ if(warm.key!=state.key||warm.generation!=state.generation||warm.cacheGeneration!=glyphCacheGeneration||warm.index!=index||warm.translated!=cfg.translation){
+  warm={};warm.key=state.key;warm.generation=state.generation;warm.cacheGeneration=glyphCacheGeneration;warm.index=index;warm.translated=cfg.translation;
+  const auto& line=state.timeline[index+1];
+  auto append=[&](const std::string& text){auto units=dango::graphemes(text);for(size_t j=0;j<std::min<size_t>(units.size(),160);++j)warm.glyphs.push_back(std::move(units[j].text));};
+  append(line.text);if(cfg.translation)append(line.translation);
+ }
+ if(warm.cursor>=warm.glyphs.size())return;
  const auto start=std::chrono::steady_clock::now();unsigned misses=0;
- const auto& line=state.timeline[index+1];
- auto warm=[&](const std::string& text){
-  for(const auto& glyph:peak::graphemes(text)){
-   if(misses>=2||std::chrono::steady_clock::now()-start>=std::chrono::microseconds(500))return;
-   if(!cache.count(glyph.text)){(void)image(dev,glyph.text);++misses;}
-  }
- };
- warm(line.text);if(cfg.translation)warm(line.translation);
+ while(warm.cursor<warm.glyphs.size()&&misses<2&&std::chrono::steady_clock::now()-start<std::chrono::microseconds(500)){
+  const auto& glyph=warm.glyphs[warm.cursor++];
+  if(!cache.count(glyph)){(void)image(dev,glyph);++misses;}
+ }
 }
 struct PeakEntry {
  uint64_t leaseId=0;Line line;peak::Animation animation,translated;peak::VisibleAnimation motion,translationMotion;peak::Layout layout,translationLayout;int index,slot=0,exitLinger=0,exitFade=1;double born,retired=-1,lastPlaced;movement::Travel travel;visual::Smooth sizeMotion;bool world=true;uint64_t measureRevision=0;Vec3 anchor;uint32_t epoch;
@@ -1311,6 +1316,17 @@ cinematic::Actor readCinematicActor(const GameCameraFrame& frame,uint64_t at){
  auto f=index>0?source_entities::captureLocal(frame,local):inventory::Frame{};
  const auto previous=cinematicActor.value.ready?cinematicActor.value.handle:0xffffffffu;
  const auto* r=cinematic::subject(f,local,previous,cinematicCharacter);
+ if(!r&&previous!=0xffffffffu&&(previous&4095u)!=local){
+  auto prior=source_entities::captureLocal(frame,previous&4095u,previous);
+  if(!prior.records.empty()){f.records.push_back(std::move(prior.records.front()));r=cinematic::subject(f,local,previous,cinematicCharacter);}
+ }
+ if(!r&&!cinematicCharacter&&!f.records.empty()&&f.records.front().observerTarget){
+  const auto target=*f.records.front().observerTarget;
+  if(target!=0xffffffffu&&(target&4095u)!=local&&target!=previous){
+   auto observed=source_entities::captureLocal(frame,target&4095u,target);
+   if(!observed.records.empty()){f.records.push_back(std::move(observed.records.front()));r=cinematic::subject(f,local,previous,cinematicCharacter);}
+  }
+ }
  if(!r){
   // Only scan player slots, not thousands of props or infected.
   const auto count=source_roster::maxClients();

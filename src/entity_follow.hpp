@@ -59,6 +59,7 @@ struct Pose {bool ready=false;scene::Transform matrix=scene::identity();std::str
 inline Pose pose(const inventory::Frame& f,uint32_t handle,std::vector<uint32_t> chain={}){
  if(chain.size()>=16||std::find(chain.begin(),chain.end(),handle)!=chain.end())return {false,{},u8"父级关系无效"};chain.push_back(handle);
  auto r=find(f,handle);if(!r)return {};if(r->effects&&(*r->effects&32))return {false,{},u8"目标暂不可见"};if(!r->dormant||*r->dormant)return {false,{},u8"目标休眠或状态未知"};
+ if(r->renderWorld&&scene::valid(*r->renderWorld))return {true,*r->renderWorld,u8"正在跟随（渲染姿态）"};
  if(!r->networkOrigin||!r->networkAngles||!r->parent)return {false,{},u8"网络姿态或父级信息缺失"};
  if(held(f,*r)&&(weaponClass(*r)||(*r->parent==0xffffffffu&&length(*r->networkOrigin)<.001f)))return {false,{},u8"目标已被拿起，需要渲染挂点"};
  if(!scene::finite(*r->networkOrigin)||!scene::finite(*r->networkAngles))return {false,{},u8"网络姿态无效"};

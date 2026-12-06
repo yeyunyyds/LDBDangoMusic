@@ -21,8 +21,10 @@ int main(){Memory m;check(wire::className("CBaseEntity")&&wire::className("Movie
  auto moveparent=prop(m,"moveparent",0,96),attachment=prop(m,"m_iParentAttachment",0,100);
  wire::Table base;base.count=9;base.props=m.props({origin,model,owner,weaponOwner,moveparent,attachment,character,health,life});base.name=m.str("DT_BaseEntity");auto baseAddress=m.add(base);
  auto parent=prop(m,"baseclass",6,16);parent.table=baseAddress;auto weapon=prop(m,"m_hActiveWeapon",0,128);
- wire::Table derived;derived.count=2;derived.props=m.props({parent,weapon});derived.name=m.str("DT_BasePlayer");auto root=m.add(derived);
+ auto ghost=prop(m,"m_isGhost",0,200),incap=prop(m,"m_isIncapacitated",0,201),aim=prop(m,"m_angEyeAngles[0]",1,204),attacker=prop(m,"m_pounceAttacker",0,208),observer=prop(m,"m_iObserverMode",0,212);
+ wire::Table derived;derived.count=7;derived.props=m.props({parent,weapon,ghost,incap,aim,attacker,observer});derived.name=m.str("DT_BasePlayer");auto root=m.add(derived);
  wire::Fields found;check(wire::fields(m,root,found));check(found.at("m_survivorCharacter").offset==120&&found.at("m_iHealth").offset==124&&found.at("m_lifeState").offset==128&&found.at("m_hOwner").offset==100&&found.at("m_vecOrigin").offset==48&&found.at("m_nModelIndex").offset==80&&found.at("m_hActiveWeapon").offset==128&&found.at("moveparent").offset==112&&found.at("m_iParentAttachment").offset==116);
+ check(found.at("m_isGhost").offset==200&&found.at("m_isIncapacitated").offset==201&&found.at("m_angEyeAngles[0]").type==1&&found.at("m_pounceAttacker").offset==208&&found.at("m_iObserverMode").offset==212);
  auto previous=found;auto cycle=parent;cycle.table=root;std::memcpy(m.data.data()+derived.props,&cycle,sizeof(cycle));check(!wire::fields(m,root,found)&&found.size()==previous.size());std::memcpy(m.data.data()+derived.props,&parent,sizeof(parent));
  auto invalid=derived;invalid.count=3000;auto bad=m.add(invalid);check(!wire::fields(m,bad,found));check(!wire::fields(m,65530,found));
  auto code=m.next;m.next+=16;std::memcpy(m.data.data()+code,"\xb8\x00\x10\x00\x00\xc3",6);check(wire::addressGetter(m,code,0)==4096);

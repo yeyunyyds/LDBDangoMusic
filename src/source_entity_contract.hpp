@@ -36,7 +36,7 @@ template<class Reader> bool fields(Reader& r,uint32_t root,Fields& result){
  uint32_t parent=0,parentOffset=0;
  for(const auto& p:props){auto name=text(r,p.name);if(name.empty()||p.type<0||p.type>7||p.offset<0||p.offset>65536)return false;
  if(name=="baseclass"&&p.type==6){if(parent||!p.table)return false;parent=p.table;parentOffset=uint32_t(p.offset);}
- if(name=="moveparent"||name=="m_iParentAttachment"||name=="m_vecOrigin"||name=="m_angRotation"||name=="m_nModelIndex"||name=="m_iWorldModelIndex"||name=="m_isCarryable"||name=="m_fEffects"||name=="m_iTeamNum"||name=="m_survivorCharacter"||name=="m_zombieClass"||name=="m_iHealth"||name=="m_lifeState"||name=="m_hOwnerEntity"||name=="m_hOwner"||name=="m_hActiveWeapon"||name=="m_hViewModel[0]"||name=="m_hObserverTarget"){
+ if(name=="moveparent"||name=="m_iParentAttachment"||name=="m_vecOrigin"||name=="m_angRotation"||name=="m_nModelIndex"||name=="m_iWorldModelIndex"||name=="m_isCarryable"||name=="m_fEffects"||name=="m_iTeamNum"||name=="m_survivorCharacter"||name=="m_zombieClass"||name=="m_iHealth"||name=="m_lifeState"||name=="m_hOwnerEntity"||name=="m_hOwner"||name=="m_hActiveWeapon"||name=="m_hViewModel[0]"||name=="m_hObserverTarget"||name=="m_angEyeAngles[0]"||name=="m_angEyeAngles[1]"||name=="m_isGhost"||name=="m_isIncapacitated"||name=="m_pounceAttacker"||name=="m_tongueOwner"||name=="m_jockeyAttacker"||name=="m_pummelAttacker"||name=="m_carryAttacker"||name=="m_iObserverMode"){
  if(uint64_t(base)+uint32_t(p.offset)>65536)return false;next.emplace(name,Field{base+uint32_t(p.offset),p.type});}}
  if(!parent){result=std::move(next);return true;}if(uint64_t(base)+parentOffset>65536)return false;base+=parentOffset;address=parent;
  }return false;

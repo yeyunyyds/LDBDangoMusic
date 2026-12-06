@@ -29,6 +29,14 @@ inline Panel floorTextFacing(const Panel& placed,const CameraPose& camera,bool f
  out.up=up;out.right=normalize(cross(up,placed.normal));return out;
 }
 inline Vec3 point(const Panel& p,float u,float v){return p.center+p.right*((u-.5f)*p.width)+p.up*((.5f-v)*p.height);}
+// Shared world-space geometry for both the current projected backend and
+// a future independently verified native material submission backend.
+struct WorldVertex {Vec3 position;float u=0,v=0;};
+inline bool worldQuad(const Panel& p,std::array<WorldVertex,4>& out){
+ if(!finite(p.center)||!finite(p.right)||!finite(p.up)||!finite(p.normal)||!std::isfinite(p.width)||!std::isfinite(p.height)||p.width<=0||p.height<=0)return false;
+ constexpr float uv[][2]={{0,0},{1,0},{0,1},{1,1}};
+ for(size_t j=0;j<4;++j){auto pos=point(p,uv[j][0],uv[j][1]);if(!finite(pos))return false;out[j]={pos,uv[j][0],uv[j][1]};}return true;
+}
 struct Vertex {float x=0,y=0,z=0,rhw=1,u=0,v=0;};
 inline bool projectVertex(const Matrix4& m,Vec3 p,float width,float height,float u,float v,Vertex& out){
  if(!finite(p)||!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return false;
@@ -42,8 +50,8 @@ inline bool projectVertex(const Matrix4& m,Vec3 p,float width,float height,float
 // No scene occlusion or wall-extent validation is implied by this function.
 inline bool projectPanel(const Panel& p,const GameCameraFrame& camera,float width,float height,std::array<Vertex,4>& vertices){
  if(!camera.active||p.epoch!=camera.epoch||!std::isfinite(p.width)||!std::isfinite(p.height)||p.width<=0||p.height<=0)return false;CameraPose pose;if(!cameraPose(camera,pose)||dot(p.normal,pose.eye-p.center)<=.001f)return false;
- const float uv[][2]={{0,0},{1,0},{0,1},{1,1}};
- for(size_t i=0;i<4;++i)if(!projectVertex(camera.worldToClip,point(p,uv[i][0],uv[i][1]),width,height,uv[i][0],uv[i][1],vertices[i]))return false;
+ std::array<WorldVertex,4> geometry;if(!worldQuad(p,geometry))return false;
+ for(size_t i=0;i<4;++i)if(!projectVertex(camera.worldToClip,geometry[i].position,width,height,geometry[i].u,geometry[i].v,vertices[i]))return false;
  return true;
 }
 }

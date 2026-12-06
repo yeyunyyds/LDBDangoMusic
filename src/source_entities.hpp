@@ -170,13 +170,14 @@ inline Frame capturePlayers(const GameCameraFrame& camera,unsigned count){
  }
  return f;
 }
-inline Frame captureLocal(const GameCameraFrame& camera,unsigned index){
+inline Frame captureLocal(const GameCameraFrame& camera,unsigned index,std::optional<uint32_t> expectedHandle={}){
  Frame f;f.epoch=camera.epoch;f.tick=camera.tick;
  if(index>=profile::MaxNetworked||!prepare(camera,f))return f;
  auto object=uint32_t(reinterpret_cast<uintptr_t>(list));wire::Entry entry;
  auto entries=uint32_t(int64_t(object)+profile::EntryBaseDelta);
  uint32_t net=0;
  if(!wire::load(reader,entries+index*sizeof(wire::Entry),entry)||!entry.entity||!wire::load(reader,object+profile::CacheOffset+index*8,net)||!net)return f;
+ auto actual=wire::handle(index,entry.serial);if(!actual||(expectedHandle&&*actual!=*expectedHandle))return f;
  auto record=readRecord(index,entry,net,f,true);if(record)f.records.push_back(std::move(*record));
  return f;
 }
