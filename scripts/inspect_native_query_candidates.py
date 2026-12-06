@@ -10,7 +10,7 @@ def inspect(path):
     image = PE(path)
     # Source-order candidates only; the MSVC binary may differ.
     slots = {"EngineTraceClient003": {"TraceRay": 5, "SetupBox": 7, "BatchTrace": 8,
-                                     "EnumerateBox": 11, "AllocList": 19, "FreeList": 20},
+                                     "EnumerateBox": 10, "AllocList": 19, "FreeList": 20},
              "SpatialPartition001": {"EnumerateBox": 13, "EnumerateSphere": 14}}
     results = []
     def rva(offset):
@@ -29,7 +29,16 @@ def inspect(path):
                         if code[0] != 0xb8 or code[5] != 0xc3:
                             continue
                         obj = struct.unpack_from("<I", code, 1)[0] - image.base
-                        table = image.pointer(obj) - image.base
+                        try:
+                            table = image.pointer(obj) - image.base
+                        except ValueError:
+                            # Global partition is constructed in zero-filled memory.
+                            # Only use the statically reviewed constructor for the known DLL.
+                            if name != 'SpatialPartition001' or obj != 0x6b6348 or hashlib.sha256(image.data).hexdigest() != 'd451800729322f25bfc65d58a408edb4f4243a8ea8c26fabccbba4bc7ecc1db3':
+                                raise
+                            if image.read(0x1f1d08, 2) != b'\xc7\x07':
+                                raise ValueError('Constructor signature mismatch')
+                            table = image.pointer(0x1f1d0a) - image.base
                         evidence = {}
                         for label, slot in methods.items():
                             entry = image.pointer(table + slot * 4) - image.base

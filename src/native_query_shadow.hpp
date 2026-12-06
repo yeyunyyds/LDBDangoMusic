@@ -44,7 +44,8 @@ struct OwnedList {
   auto v=*reinterpret_cast<void***>(o);
   release=reinterpret_cast<Release>(v[20]);list=reinterpret_cast<Allocate>(v[19])(o);
  }
- ~OwnedList(){if(list)release(object,list);}
+ void close(){if(list){release(object,list);list=nullptr;}}
+ ~OwnedList(){close();}
  OwnedList(const OwnedList&)=delete;OwnedList& operator=(const OwnedList&)=delete;
 };
 struct Sample {void* object=nullptr;Vec3 a{},b{};float radius=0;unsigned mask=0;int kind=0;trace::Result result{};double directUs=0;};
@@ -54,14 +55,15 @@ struct BatchCapture {
   if(count<samples.size())samples[count++]={o,a,b,radius,mask,kind,result,us};
  }
  template<class FilterFor> void compare(FilterFor filterFor){
-  if(disabledBatch||count<4)return;
+  if(disabledBatch)return;
+  if(count<4){source_camera::log("Native batch shadow: skipped, direct samples="+std::to_string(count));return;}
   auto object=samples[0].object;
   if(!batchBinding(object)){disabledBatch=true;source_camera::log("Native batch shadow: profile rejected; direct remains active");return;}
   auto first=samples[0];query_experiment::Region region{first.a,first.a};
   auto expand=[&](Vec3 p,float r){region.lo={std::min(region.lo.x,p.x-r),std::min(region.lo.y,p.y-r),std::min(region.lo.z,p.z-r)};
    region.hi={std::max(region.hi.x,p.x+r),std::max(region.hi.y,p.y+r),std::max(region.hi.z,p.z+r)};};
   for(unsigned i=0;i<count;++i){const auto& s=samples[i];if(s.object!=object)return;expand(s.a,s.radius+1);expand(s.b,s.radius+1);}
-  if(!region.valid())return;
+  if(!region.valid()){source_camera::log("Native batch shadow: skipped, query region too large");return;}
   auto v=*reinterpret_cast<void***>(object);const auto setupStart=Clock::now();
   OwnedList owned(object);if(!owned.list){disabledBatch=true;source_camera::log("Native batch shadow: allocation failed");return;}
   reinterpret_cast<Setup>(v[7])(object,region.lo,region.hi,owned.list);
@@ -75,8 +77,9 @@ struct BatchCapture {
    if(!out.intact()||!(s.radius>0?trace::validHull(out.result,s.a,s.b,s.radius):trace::valid(out.result,s.a,s.b))||
     !query_experiment::equivalent(s.result,out.result)){++mismatch;disabledBatch=true;break;}
   }
+  const auto freeStart=Clock::now();owned.close();const auto freeUs=micros(freeStart);
   source_camera::log("Native batch shadow: compared="+std::to_string(compared)+" mismatch="+std::to_string(mismatch)+
-   " direct_us="+std::to_string(unsigned(directUs))+" setup_us="+std::to_string(unsigned(setupUs))+" batch_us="+std::to_string(unsigned(batchUs)));
+   " direct_us="+std::to_string(unsigned(directUs))+" setup_us="+std::to_string(unsigned(setupUs))+" batch_us="+std::to_string(unsigned(batchUs))+" free_us="+std::to_string(unsigned(freeUs)));
  }
 };
 inline thread_local BatchCapture* capture=nullptr;
