@@ -31,6 +31,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "present_target.hpp"
 #include "presentation.hpp"
 #include "peak_style.hpp"
+#include "glyph_atlas.hpp"
 #include "visual_effects.hpp"
 #include "visual_presets.hpp"
 #include "lyrics_settings.hpp"
@@ -242,49 +243,158 @@ void run() noexcept {
 }
 unsigned __stdcall musicWorkerMain(void*){run();return 0;}
 std::wstring wide(const std::string& s){int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),nullptr,0);if(n<=0)return L"";std::wstring w(n,0);MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),w.data(),n);return w;}
-struct Image {IDirect3DTexture9* texture=nullptr;int width=0,height=0;IDirect3DTexture9* halo=nullptr;float advance=0;};
+struct Image {IDirect3DTexture9* texture=nullptr;int width=0,height=0;IDirect3DTexture9* halo=nullptr;float advance=0;glyphatlas::UV uv{},haloUv{};};
 struct CachedImage {Image image;uint64_t used=0;size_t bytes=0;};
 std::map<std::string,CachedImage> cache;
 uint64_t glyphUse=0;size_t glyphBytes=0;
+struct AtlasPage {IDirect3DTexture9* texture=nullptr;glyphatlas::Shelf shelf;};
+std::vector<AtlasPage> atlasPages;
+bool atlasUnavailable=false;
+HDC glyphDC=nullptr;HFONT glyphFont=nullptr;HGDIOBJ glyphPreviousFont=nullptr;
+void clearAtlas(){
+ for(auto& page:atlasPages)if(page.texture)page.texture->Release();
+ atlasPages.clear();atlasUnavailable=false;
+ if(glyphDC&&glyphPreviousFont)SelectObject(glyphDC,glyphPreviousFont);
+ if(glyphFont)DeleteObject(glyphFont);
+ if(glyphDC)DeleteDC(glyphDC);
+ glyphDC=nullptr;glyphFont=nullptr;glyphPreviousFont=nullptr;
+}
+bool prepareGlyphDC(){
+ if(glyphDC&&glyphFont)return true;
+ glyphDC=CreateCompatibleDC(nullptr);if(!glyphDC)return false;
+ glyphFont=CreateFontW(-cfg.size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei");
+ if(!glyphFont){DeleteDC(glyphDC);glyphDC=nullptr;return false;}
+ glyphPreviousFont=SelectObject(glyphDC,glyphFont);
+ if(!glyphPreviousFont||glyphPreviousFont==HGDI_ERROR){DeleteObject(glyphFont);DeleteDC(glyphDC);glyphFont=nullptr;glyphDC=nullptr;glyphPreviousFont=nullptr;return false;}
+ return true;
+}
+// Upload only the occupied rectangle; preserve all already-cached atlas pixels.
+// Use DEFAULT texture + SYSTEMMEM staging, not DISCARD on a shared texture.
+IDirect3DTexture9* uploadGlyph(IDirect3DDevice9* dev,int width,int height,const std::vector<DWORD>& pixels,glyphatlas::UV& uv){
+ constexpr unsigned side=1024,maxPages=8;
+ if(!atlasUnavailable&&width<=int(side-2)&&height<=int(side-2)){
+  glyphatlas::Rect rect;AtlasPage* page=nullptr;
+  for(auto& candidate:atlasPages)if(candidate.shelf.reserve(unsigned(width),unsigned(height),rect)){page=&candidate;break;}
+  if(!page&&atlasPages.size()<maxPages){
+   IDirect3DTexture9* texture=nullptr;
+   if(SUCCEEDED(dev->CreateTexture(side,side,1,0,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&texture,nullptr))){
+    atlasPages.push_back({texture,{}});page=&atlasPages.back();page->shelf.reserve(unsigned(width),unsigned(height),rect);
+   }else atlasUnavailable=true;
+  }
+  if(page){
+   IDirect3DSurface9* staging=nullptr;IDirect3DSurface9* destination=nullptr;
+   bool copied=false;
+   if(SUCCEEDED(dev->CreateOffscreenPlainSurface(width+2,height+2,D3DFMT_A8R8G8B8,D3DPOOL_SYSTEMMEM,&staging,nullptr))){
+    D3DLOCKED_RECT lock{};
+    if(SUCCEEDED(staging->LockRect(&lock,nullptr,0))){
+     for(int y=0;y<height+2;++y){
+      auto row=reinterpret_cast<DWORD*>(static_cast<char*>(lock.pBits)+y*lock.Pitch);
+      std::fill_n(row,width+2,0x00ffffffu);
+      if(y>0&&y<=height)std::memcpy(row+1,pixels.data()+size_t(y-1)*width,size_t(width)*sizeof(DWORD));
+     }
+     staging->UnlockRect();
+     if(SUCCEEDED(page->texture->GetSurfaceLevel(0,&destination))){
+      POINT point{LONG(rect.x-1),LONG(rect.y-1)};
+      copied=SUCCEEDED(dev->UpdateSurface(staging,nullptr,destination,&point));
+     }
+    }
+   }
+   if(destination)destination->Release();if(staging)staging->Release();
+   if(copied){uv=glyphatlas::uv(rect,side);page->texture->AddRef();return page->texture;}
+   atlasUnavailable=true; // retain existing pages, fall back to the proven path
+  }
+ }
+ uv={};IDirect3DTexture9* texture=nullptr;
+ if(FAILED(dev->CreateTexture(width,height,1,D3DUSAGE_DYNAMIC,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&texture,nullptr)))return nullptr;
+ D3DLOCKED_RECT lock{};
+ if(FAILED(texture->LockRect(0,&lock,nullptr,D3DLOCK_DISCARD))){texture->Release();return nullptr;}
+ for(int y=0;y<height;++y)std::memcpy(static_cast<char*>(lock.pBits)+y*lock.Pitch,pixels.data()+size_t(y)*width,size_t(width)*sizeof(DWORD));
+ texture->UnlockRect();return texture;
+}
 void releaseImage(const Image& im){if(im.texture)im.texture->Release();if(im.halo)im.halo->Release();}
-void clear(){for(auto& pair:cache)releaseImage(pair.second.image);cache.clear();glyphBytes=0;}
+void clear(){for(auto& pair:cache)releaseImage(pair.second.image);cache.clear();glyphBytes=0;clearAtlas();}
 // Only evict between frames, when no draw holds a borrowed Image.
 void trimGlyphCache(){constexpr size_t maxBytes=64u*1024u*1024u;constexpr size_t maxEntries=2048;
  if(cache.size()<=maxEntries&&glyphBytes<=maxBytes)return;
+ // Shelf pages cannot individually reclaim holes. Reset only between frames.
+ if(!atlasPages.empty()){clear();return;}
  std::vector<decltype(cache)::iterator> ordered;ordered.reserve(cache.size());for(auto it=cache.begin();it!=cache.end();++it)ordered.push_back(it);
  std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->second.used<b->second.used;});
  for(auto it:ordered){if(cache.size()<=maxEntries&&glyphBytes<=maxBytes)break;glyphBytes-=it->second.bytes;releaseImage(it->second.image);cache.erase(it);}
 }
 Image raster(IDirect3DDevice9* dev,const std::string& text){
  auto w=wide(text);if(w.empty()||w.size()>1024)return {};
- HDC dc=CreateCompatibleDC(nullptr);if(!dc)return {};HFONT font=CreateFontW(-cfg.size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei");auto oldFont=SelectObject(dc,font);
+ if(!prepareGlyphDC())return {};HDC dc=glyphDC;
  SIZE size{};GetTextExtentPoint32W(dc,w.data(),static_cast<int>(w.size()),&size);int width=std::clamp<int>(size.cx+32,32,4096),height=cfg.size+32;
+ if(height<=0||height>4096)return {};
  BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=width;bi.bmiHeader.biHeight=-height;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;void* bits=nullptr;
  HBITMAP bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&bits,nullptr,0);Image result;
- if(bmp&&bits){auto old=SelectObject(dc,bmp);PatBlt(dc,0,0,width,height,BLACKNESS);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));TextOutW(dc,16,16,w.data(),static_cast<int>(w.size()));GdiFlush();
- IDirect3DTexture9* texture=nullptr;if(SUCCEEDED(dev->CreateTexture(width,height,1,D3DUSAGE_DYNAMIC,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&texture,nullptr))){D3DLOCKED_RECT rect{};if(SUCCEEDED(texture->LockRect(0,&rect,nullptr,D3DLOCK_DISCARD))){for(int y=0;y<height;++y){auto dst=reinterpret_cast<DWORD*>(static_cast<char*>(rect.pBits)+y*rect.Pitch);auto src=static_cast<DWORD*>(bits)+y*width;for(int x=0;x<width;++x){DWORD alpha=std::max({src[x]&255,(src[x]>>8)&255,(src[x]>>16)&255});dst[x]=(alpha<<24)|0xffffff;}}texture->UnlockRect(0);result={texture,width,height,nullptr,float(size.cx)};}else texture->Release();}
- if(result.texture&&cfg.glow){std::vector<float> mask(size_t(width)*height);auto pixels=static_cast<DWORD*>(bits);for(size_t i=0;i<mask.size();++i)mask[i]=float(std::max({pixels[i]&255,(pixels[i]>>8)&255,(pixels[i]>>16)&255}))/255;
- auto blurred=peak::blur(mask,width,height,2+int(cfg.glowRadius*4));IDirect3DTexture9* halo=nullptr;
- if(SUCCEEDED(dev->CreateTexture(width,height,1,D3DUSAGE_DYNAMIC,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&halo,nullptr))){D3DLOCKED_RECT lock{};if(SUCCEEDED(halo->LockRect(0,&lock,nullptr,D3DLOCK_DISCARD))){for(int y=0;y<height;++y){auto row=reinterpret_cast<DWORD*>(static_cast<char*>(lock.pBits)+y*lock.Pitch);for(int x=0;x<width;++x)row[x]=(DWORD(std::clamp(blurred[y*width+x],0.f,1.f)*255)<<24)|0xffffff;}halo->UnlockRect(0);result.halo=halo;}else halo->Release();}}
- SelectObject(dc,old);DeleteObject(bmp);}
- SelectObject(dc,oldFont);DeleteObject(font);DeleteDC(dc);return result;
+ if(bmp&&bits){
+  auto old=SelectObject(dc,bmp);
+  if(!old||old==HGDI_ERROR){DeleteObject(bmp);return {};}
+  struct BitmapGuard {HDC dc;HGDIOBJ old;HBITMAP bmp;~BitmapGuard(){SelectObject(dc,old);DeleteObject(bmp);}} guard{dc,old,bmp};
+  PatBlt(dc,0,0,width,height,BLACKNESS);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));TextOutW(dc,16,16,w.data(),static_cast<int>(w.size()));GdiFlush();
+  std::vector<DWORD> pixels(size_t(width)*height);auto src=static_cast<DWORD*>(bits);
+  for(size_t i=0;i<pixels.size();++i){DWORD alpha=std::max({src[i]&255,(src[i]>>8)&255,(src[i]>>16)&255});pixels[i]=(alpha<<24)|0xffffff;}
+  result.width=width;result.height=height;result.advance=float(size.cx);
+  result.texture=uploadGlyph(dev,width,height,pixels,result.uv);
+  if(result.texture&&cfg.glow){
+   std::vector<float> mask(pixels.size());for(size_t i=0;i<mask.size();++i)mask[i]=float(pixels[i]>>24)/255;
+   auto blurred=peak::blur(mask,width,height,2+int(cfg.glowRadius*4));
+   for(size_t i=0;i<pixels.size();++i)pixels[i]=(DWORD(std::clamp(blurred[i],0.f,1.f)*255)<<24)|0xffffff;
+   result.halo=uploadGlyph(dev,width,height,pixels,result.haloUv);
+  }
+ }else if(bmp)DeleteObject(bmp);
+ return result;
 }
 Image image(IDirect3DDevice9* dev,const std::string& text){auto it=cache.find(text);if(it!=cache.end()){it->second.used=++glyphUse;return it->second.image;}auto im=raster(dev,text);if(im.texture){const size_t bytes=size_t(im.width)*im.height*4*(im.halo?2:1);cache.emplace(text,CachedImage{im,++glyphUse,bytes});glyphBytes+=bytes;}else checked(E_FAIL,7,"Create glyph texture (GDI/CreateTexture/LockRect)");return im;}
 struct Vertex{float x,y,z,rhw;DWORD color;float u,v;};
 void appendQuad(Vertex* out,const Vertex* v){constexpr unsigned order[]={0,1,2,2,1,3};for(unsigned i=0;i<6;++i)out[i]=v[order[i]];}
-void screenQuad(Vertex* out,Image im,float x,float y,float scale,float alpha,DWORD tint,float rotation){float r=x+im.width*scale,b=y+im.height*scale;DWORD color=(DWORD(std::clamp(alpha,0.f,1.f)*255)<<24)|(tint&0xffffff);Vertex v[4]={{x-.5f,y-.5f,0,1,color,0,0},{r-.5f,y-.5f,0,1,color,1,0},{x-.5f,b-.5f,0,1,color,0,1},{r-.5f,b-.5f,0,1,color,1,1}};if(rotation!=0){float cx=(x+r)*.5f,cy=(y+b)*.5f;for(auto& point:v){float dx=point.x-cx,dy=point.y-cy;point.x=cx+dx*std::cos(rotation)-dy*std::sin(rotation);point.y=cy+dx*std::sin(rotation)+dy*std::cos(rotation);}}appendQuad(out,v);}
-void submitQuads(IDirect3DDevice9* dev,IDirect3DTexture9* texture,const Vertex* vertices,unsigned count){
+void remapUV(Vertex* vertices,unsigned count,glyphatlas::UV uv){
+ for(unsigned i=0;i<count;++i){auto& v=vertices[i];v.u=uv.u0+v.u*(uv.u1-uv.u0);v.v=uv.v0+v.v*(uv.v1-uv.v0);}
+}
+Image haloImage(Image im){im.texture=im.halo;im.uv=im.haloUv;return im;}
+void screenQuad(Vertex* out,Image im,float x,float y,float scale,float alpha,DWORD tint,float rotation){float r=x+im.width*scale,b=y+im.height*scale;DWORD color=(DWORD(std::clamp(alpha,0.f,1.f)*255)<<24)|(tint&0xffffff);Vertex v[4]={{x-.5f,y-.5f,0,1,color,0,0},{r-.5f,y-.5f,0,1,color,1,0},{x-.5f,b-.5f,0,1,color,0,1},{r-.5f,b-.5f,0,1,color,1,1}};if(rotation!=0){float cx=(x+r)*.5f,cy=(y+b)*.5f;for(auto& point:v){float dx=point.x-cx,dy=point.y-cy;point.x=cx+dx*std::cos(rotation)-dy*std::sin(rotation);point.y=cy+dx*std::sin(rotation)+dy*std::cos(rotation);}}appendQuad(out,v);remapUV(out,6,im.uv);}
+void submitImmediate(IDirect3DDevice9* dev,IDirect3DTexture9* texture,const Vertex* vertices,unsigned count){
  if(!count)return;dev->SetTexture(0,texture);
  if(checked(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,count*2,vertices,sizeof(Vertex)),6,"DrawPrimitiveUP")&&!drewPixels){drewPixels=true;note("L4D2DangoMusic first textured draw submitted");}
+}
+// Only merge adjacent draws of the same atlas page; preserve alpha ordering.
+struct QuadBatch {
+ IDirect3DDevice9* device=nullptr;IDirect3DTexture9* texture=nullptr;std::vector<Vertex> vertices;
+ void flush(){if(!vertices.empty()){submitImmediate(device,texture,vertices.data(),unsigned(vertices.size()/6));vertices.clear();}texture=nullptr;}
+} quadBatch;
+struct BatchScope {
+ explicit BatchScope(IDirect3DDevice9* dev){quadBatch.device=dev;}
+ ~BatchScope(){try{quadBatch.flush();}catch(...){quadBatch.vertices.clear();quadBatch.texture=nullptr;}quadBatch.device=nullptr;}
+};
+void submitQuads(IDirect3DDevice9* dev,IDirect3DTexture9* texture,const Vertex* vertices,unsigned count){
+ if(!count)return;
+ if(quadBatch.device!=dev){submitImmediate(dev,texture,vertices,count);return;}
+ if(quadBatch.texture!=texture||quadBatch.vertices.size()+size_t(count)*6>12288)quadBatch.flush();
+ quadBatch.texture=texture;quadBatch.vertices.insert(quadBatch.vertices.end(),vertices,vertices+size_t(count)*6);
 }
 void draw(IDirect3DDevice9* dev,Image im,float x,float y,float scale,float alpha,DWORD tint=0xffffff,float rotation=0){if(!im.texture||alpha<=0)return;Vertex vertices[6];screenQuad(vertices,im,x,y,scale,alpha,tint,rotation);submitQuads(dev,im.texture,vertices,1);}
 uint32_t lyricTint(size_t index,size_t count,double clock){return chroma::sample(cfg.textColor,cfg.accent,cfg.colorEffect,count>1?float(index)/float(count-1):.5f,clock,cfg.colorSpeed,cfg.colorAmount);}
 void styled(IDirect3DDevice9* dev,Image im,float x,float y,float scale,float alpha,DWORD color,float rotation=0,float glowAmount=1,DWORD haloColor=0xffffffff){
  if(alpha<=.002f||!im.texture)return;
- if(cfg.glow&&cfg.glowStrength>0&&im.halo){auto glow=im;glow.texture=im.halo;draw(dev,glow,x,y,scale,alpha*std::min(1.f,cfg.glowStrength*2)*glowAmount,haloColor==0xffffffff?cfg.accent:haloColor,rotation);}
+ if(cfg.glow&&cfg.glowStrength>0&&im.halo){auto glow=haloImage(im);draw(dev,glow,x,y,scale,alpha*std::min(1.f,cfg.glowStrength*2)*glowAmount,haloColor==0xffffffff?cfg.accent:haloColor,rotation);}
  Vertex vertices[30];unsigned count=0;
  if(cfg.outline){for(auto dx:{-1.f,1.f})for(auto dy:{-1.f,1.f})screenQuad(vertices+6*count++,im,x+dx*scale,y+dy*scale,scale,alpha*.8f,0x101018,rotation);}
  screenQuad(vertices+6*count++,im,x,y,scale,alpha,color,rotation);submitQuads(dev,im.texture,vertices,count);
+}
+// Next-sentence warmup is bounded by both misses and elapsed CPU time.
+void warmNextGlyphs(IDirect3DDevice9* dev,const State& state,int index){
+ if(index<0||index+1>=int(state.timeline.size()))return;
+ const auto start=std::chrono::steady_clock::now();unsigned misses=0;
+ const auto& line=state.timeline[index+1];
+ auto warm=[&](const std::string& text){
+  for(const auto& glyph:peak::graphemes(text)){
+   if(misses>=2||std::chrono::steady_clock::now()-start>=std::chrono::microseconds(500))return;
+   if(!cache.count(glyph.text)){(void)image(dev,glyph.text);++misses;}
+  }
+ };
+ warm(line.text);if(cfg.translation)warm(line.translation);
 }
 struct PeakEntry {
  uint64_t leaseId=0;Line line;peak::Animation animation,translated;peak::VisibleAnimation motion,translationMotion;peak::Layout layout,translationLayout;int index,slot=0,exitLinger=0,exitFade=1;double born,retired=-1,lastPlaced;movement::Travel travel;visual::Smooth sizeMotion;bool world=true;uint64_t measureRevision=0;Vec3 anchor;uint32_t epoch;
@@ -292,6 +402,7 @@ struct PeakEntry {
 };
 std::vector<std::unique_ptr<PeakEntry>> worldPeakEntries,entityPeakEntries;float entityWidth=0,entityHeight=0;bool entityWorldMode=true;int peakIndex=-1;bool lastWorldMode=false;float lastWidth=0,lastHeight=0;
 void peakFrame(IDirect3DDevice9* dev,const State& state,int at,int64_t song,bool world,const GameCameraFrame& camera,CameraPose pose,float width,float height,const Vec3* attached=nullptr,float attachmentSize=1,bool outgoingOnly=false){
+ BatchScope batch(dev);
  auto& peakEntries=attached?entityPeakEntries:worldPeakEntries;auto& lifecycle=attached?entityLyricLifecycle:worldLyricLifecycle;
  auto& worldMode=attached?entityWorldMode:lastWorldMode;auto& oldWidth=attached?entityWidth:lastWidth;auto& oldHeight=attached?entityHeight:lastHeight;
  double clock=now()/1000.;
@@ -371,6 +482,8 @@ bool wallVertices(Vertex* out,const wall::Panel& panel,const GameCameraFrame& ca
 }
 void wallQuad(IDirect3DDevice9* dev,const wall::Panel& panel,const GameCameraFrame& camera,float width,float height,Image im,DWORD color){
  Vertex vertices[6];if(!wallVertices(vertices,panel,camera,width,height,color))return;
+ if(im.texture){remapUV(vertices,6,im.uv);submitQuads(dev,im.texture,vertices,1);return;}
+ if(quadBatch.device==dev)quadBatch.flush();
  dev->SetTexture(0,im.texture);if(!im.texture){dev->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_SELECTARG2);dev->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG2);}
  checked(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,vertices,sizeof(Vertex)),16,"Wall perspective quad");
  if(!im.texture){dev->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_MODULATE);dev->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_MODULATE);}
@@ -397,6 +510,7 @@ struct WallTextState {
  }
 } wallTextState;
 void wallGlyphs(IDirect3DDevice9* dev,const wall::Panel& panel,const GameCameraFrame& camera,float width,float height,const peak::Animation& animation,peak::VisibleAnimation& motion,const peak::Layout& layout,float unit,float top,int64_t song,double clock,bool translated,float opacity=1,bool cinematicLayout=false){
+ BatchScope batch(dev);
  for(const auto& glyph:layout.glyphs){auto frame=peak::revealFrame(motion,animation,glyph.index,song,clock,cfg.animationSpeed,cfg.progressiveReveal,!cinematicLayout&&!translated&&cfg.pop,!cinematicLayout&&!translated&&cfg.wiggle,cfg.wiggleFrequency,cfg.wiggleAmount,cfg.fallbackReveal);if(frame.alpha<=0)continue;frame.alpha*=visual::entrance(cfg.visual,motion,glyph.index,clock);
  if(!cinematicLayout&&!translated&&cfg.pop)frame.scale=1+(frame.scale-1)*cfg.visual.popStrength;
  auto im=image(dev,animation.glyphs[glyph.index].text);if(!im.texture)continue;auto face=panel;
@@ -405,11 +519,11 @@ void wallGlyphs(IDirect3DDevice9* dev,const wall::Panel& panel,const GameCameraF
  face.center=panel.center+panel.right*((glyph.x+glyph.width*.5f+frame.x+exit.x)*unit)+panel.up*(top-(glyph.y+cfg.size*.5f+frame.y+exit.y)*unit+(!cinematicLayout?visual::bobOffset(cfg.visual,clock,0):0.f)*panel.height);
  face.width=im.width*unit*frame.scale*exit.scale;face.height=im.height*unit*frame.scale*exit.scale;
  float angle=frame.rotation;face.right=panel.right*std::cos(angle)+panel.up*std::sin(angle);face.up=panel.up*std::cos(angle)-panel.right*std::sin(angle);
- float alpha=std::clamp(cfg.opacity*frame.alpha*exit.alpha*tone.alpha,0.f,1.f);if(cfg.visual.wallEffects&&cfg.glow&&im.halo){auto halo=im;halo.texture=im.halo;wallQuad(dev,face,camera,width,height,halo,(DWORD(std::clamp(alpha*std::min(1.f,cfg.glowStrength*2)*tone.glow,0.f,1.f)*255)<<24)|(translated&&!cfg.visual.translationFollow?cfg.visual.translationColor:cfg.accent));}
+ float alpha=std::clamp(cfg.opacity*frame.alpha*exit.alpha*tone.alpha,0.f,1.f);if(cfg.visual.wallEffects&&cfg.glow&&im.halo){auto halo=haloImage(im);wallQuad(dev,face,camera,width,height,halo,(DWORD(std::clamp(alpha*std::min(1.f,cfg.glowStrength*2)*tone.glow,0.f,1.f)*255)<<24)|(translated&&!cfg.visual.translationFollow?cfg.visual.translationColor:cfg.accent));}
  Vertex vertices[30];unsigned count=0;
  if(cfg.visual.wallEffects&&cfg.outline)for(float x:{-1.f,1.f})for(float y:{-1.f,1.f}){auto border=face;border.center=face.center+panel.right*(x*unit)+panel.up*(y*unit);if(wallVertices(vertices+6*count,border,camera,width,height,(DWORD(alpha*.8f*255)<<24)|0x101018))++count;}
  if(wallVertices(vertices+6*count,face,camera,width,height,(DWORD(alpha*255)<<24)|tone.color))++count;
- submitQuads(dev,im.texture,vertices,count);
+ remapUV(vertices,count*6,im.uv);submitQuads(dev,im.texture,vertices,count);
  }
 }
 void wallPositionedText(IDirect3DDevice9* dev,const wall::Panel& panel,const GameCameraFrame& camera,float width,float height,const std::string& text,const WallTextPosition& position,float maxHeight,DWORD color){
@@ -694,6 +808,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  }
  if(!preview&&!cinematicRoute&&display.lyrics){if(!worldDrawn&&!worldPeakEntries.empty()){worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);peakFrame(dev,*state,-1,lyricPosition(position,cfg.demo?0:cfg.offset),lastWorldMode,gameFrame,pose,float(desc.Width),float(desc.Height),nullptr,1,true);}if(route!=1&&!wallTextState.texts.empty())drawWallExperiment(dev,gameFrame,float(desc.Width),float(desc.Height),*state,display,at,true);}
  if(showNotice&&!nativeHud.isOpen()){auto im=image(dev,notice->text);float scale=std::min(.65f,desc.Width*.8f/std::max(im.width,1));draw(dev,im,(desc.Width-im.width*scale)*.5f,desc.Height*.88f,scale,1,0x99ffcc);}
+ if(display.lyrics&&!preview&&!nativeHud.isOpen())warmNextGlyphs(dev,*state,at);
  nativeHud.frame(dev,float(desc.Width),float(desc.Height));
  auto endResult=dev->EndScene();guard.scene=false;if(FAILED(endResult))return endResult;}
  }

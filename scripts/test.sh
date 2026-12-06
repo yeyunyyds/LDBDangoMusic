@@ -102,3 +102,5 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc -Ivendor 
 # Game-thread and Present idle-demand policy.
 g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/runtime_demand_test.cpp -o build/runtime_demand_test
 ./build/runtime_demand_test
+ g++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/glyph_atlas_test.cpp -o build/glyph_atlas_test
+ ./build/glyph_atlas_test
