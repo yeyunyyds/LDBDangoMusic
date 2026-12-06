@@ -6,6 +6,7 @@ void check(bool v){if(!v)throw std::runtime_error("Entity follow regression");}
 bool near(float a,float b){return std::abs(a-b)<.01f;}
 inventory::Record object(uint32_t handle,Vec3 at,const char* name="CPhysicsProp"){inventory::Record r;r.handle=handle;r.index=handle&4095;r.serial=handle>>12;r.className=name;r.networkOrigin=at;r.networkAngles=Vec3{};r.parent=0xffffffff;r.parentAttachment=0;r.dormant=false;return r;}
 int main(){
+ inventory::Frame renderFrame;auto renderRecord=object(0x1001,{10,20,30});renderRecord.renderWorld=follow::transform({100,200,300},{});renderFrame.records.push_back(renderRecord);auto rendered=follow::pose(renderFrame,0x1001);check(rendered.ready&&near(scene::point(rendered.matrix,{}).x,100));renderFrame.records[0].renderWorld.reset();check(near(scene::point(follow::pose(renderFrame,0x1001).matrix,{}).x,10));
  follow::Settings routing;check(!follow::useEntityRoute(routing,7));routing.enabled=true;check(!follow::useEntityRoute(routing,7));routing.target={true,7,0x9001};check(follow::useEntityRoute(routing,7)&&!follow::useEntityRoute(routing,8));routing.target={};check(!follow::useEntityRoute(routing,7));
  follow::Settings layout;follow::adjustLayout(layout,0,0);follow::adjustLayout(layout,1,1);follow::adjustLayout(layout,2,3);follow::adjustLayout(layout,3,2);check(near(layout.offset.y,10)&&near(layout.offset.z,33)&&near(layout.offset.x,10)&&near(layout.size,1.05f));
  for(int i=0;i<100;++i){follow::adjustLayout(layout,0,0);follow::adjustLayout(layout,3,3);}check(layout.offset.y==512&&layout.size==3);

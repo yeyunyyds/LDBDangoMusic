@@ -33,3 +33,16 @@ jobs:
           name: DangoMusic-v1.2.0-dev-x86
           path: build/L4D2DangoMusic.dll
           if-no-files-found: error
+  native-fixtures:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+      - name: Build and run x86 trace ABI fixture
+        shell: cmd
+        run: |
+          cl /nologo /std:c++17 /EHsc /utf-8 /I src /I vendor tests\source_walls_abi_test.cpp /Fe:trace-abi.exe user32.lib
+          if errorlevel 1 exit /b 1
+          trace-abi.exe

@@ -12,6 +12,8 @@ GameCameraFrame camera(Vec3 eye={},float yaw=0){GameCameraFrame f;f.active=1;f.e
 int main(){
  wall::Panel p;check(wall::makePanel({100,0,0},{-1,0,0},40,20,7,p));check(near(p.center.x,99.25f)&&near(p.right.y,-1)&&near(p.up.z,1));
  auto saved=p;auto corners=std::array<Vec3,4>{wall::point(p,0,0),wall::point(p,1,0),wall::point(p,0,1),wall::point(p,1,1)};
+ std::array<wall::WorldVertex,4> geometry;check(wall::worldQuad(p,geometry));for(size_t j=0;j<4;++j)check(length(geometry[j].position-corners[j])<.001f);
+ check(geometry[0].u==0&&geometry[0].v==0&&geometry[3].u==1&&geometry[3].v==1);auto invalidGeometry=p;invalidGeometry.width=0;check(!wall::worldQuad(invalidGeometry,geometry));
  std::array<wall::Vertex,4> front,moved,turned;
  check(wall::projectPanel(p,camera(),1280,720,front));check(front[0].x<front[1].x&&front[0].y<front[2].y&&near(front[0].rhw,front[1].rhw));
  check(wall::projectPanel(p,camera({0,10,0}),1280,720,moved));check(moved[0].x>front[0].x);
