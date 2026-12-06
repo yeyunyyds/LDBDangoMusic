@@ -12,6 +12,20 @@ static_assert(sizeof(Ray)==80&&alignof(Ray)==16&&offsetof(Ray,isRay)==68&&offset
 static_assert(sizeof(Result)==84&&offsetof(Result,plane)==24&&offsetof(Result,fraction)==44&&offsetof(Result,startSolid)==55&&offsetof(Result,surface)==60&&offsetof(Result,entity)==76,"Verified x86 trace result layout");
 struct GuardedResult {std::array<uint8_t,16> before;Result result;std::array<uint8_t,64> after;GuardedResult(){before.fill(0xa5);after.fill(0xa5);}bool intact()const{return std::all_of(before.begin(),before.end(),[](uint8_t v){return v==0xa5;})&&std::all_of(after.begin(),after.end(),[](uint8_t v){return v==0xa5;});}};
 inline Ray ray(Vec3 start,Vec3 end){Ray r;auto d=end-start;r.start={start.x,start.y,start.z,0};r.delta={d.x,d.y,d.z,0};r.isSwept=length(d)>0;return r;}
+// Symmetric AABB sweep; same already-profiled TraceRay ABI, no extra virtual slots.
+inline Ray hull(Vec3 start,Vec3 end,float radius){
+ Ray r=ray(start,end);r.extents={radius,radius,radius,0};r.isRay=radius==0;return r;
+}
+inline bool validHull(const Result& r,Vec3 start,Vec3 end,float radius){
+ if(!wall::finite(r.start)||!wall::finite(r.end)||!std::isfinite(r.fraction)||r.fraction<0||r.fraction>1||r.startSolid>1||r.allSolid>1)return false;
+ if(r.startSolid||r.allSolid)return true;
+ if(length(r.start-start)>2||length(r.end-(start+(end-start)*r.fraction))>2)return false;
+ if(r.fraction>=1)return true;
+ if(!wall::finite(r.plane.normal)||!std::isfinite(r.plane.distance)||length(r.plane.normal)<.95f||length(r.plane.normal)>1.05f)return false;
+ // A swept center can be separated from the contact plane by the hull support radius.
+ float support=radius*(std::abs(r.plane.normal.x)+std::abs(r.plane.normal.y)+std::abs(r.plane.normal.z));
+ return std::abs(wall::dot(r.plane.normal,r.end)-r.plane.distance)<=support+2;
+}
 inline bool valid(const Result& r,Vec3 start,Vec3 end){
  if(!wall::finite(r.start)||!wall::finite(r.end)||!std::isfinite(r.fraction)||r.fraction<0||r.fraction>1||r.startSolid>1||r.allSolid>1)return false;
  if(r.startSolid||r.allSolid)return true;

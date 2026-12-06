@@ -18,6 +18,11 @@ inline Source select(const Input& i) noexcept {
    (i.world&&(i.preview||(i.enabled&&(i.demo||i.metadata))))||i.diagnostic;
  return d;
 }
+// The AFK lease must still poll while native/user owns the camera; only
+// skip matrix capture between polls, never while external motion is active.
+inline bool externalFrame(bool armed,bool active,unsigned long long now,unsigned long long due) noexcept {
+ return active||(armed&&now>=due);
+}
 struct IdleInput {
  bool previouslyIdle=false,resetPending=false,preview=false,menu=false;
  bool settingsChanged=false,followChanged=false,notice=false,enabled=false;

@@ -591,8 +591,9 @@ runtime_demand::Source sourceDemand(){
  i.continuity=i.enabled&&bridge.armed&&bridge.source==follow->target.handle&&bridge.epoch==follow->target.epoch;
  i.wall=source_walls::needsFrame(i.lyrics,build::diagnostics&&c->wallDebug);
  i.roster=!syncResetRequested.load()&&c->sync.enabled&&c->sync.discover&&!c->demo&&c->musicSource<=1;
- i.cinematic=externalCameraTest.load()&&(c->cinematicStyle!=0||c->cinematicMixedMask!=0);
- i.external=externalCameraTest.load()||externalCameraActive.load();
+ const bool armed=externalCameraTest.load(),active=externalCameraActive.load();
+ i.external=runtime_demand::externalFrame(armed,active,uint64_t(now()),nextAfkIdlePoll.load());
+ i.cinematic=active&&(c->cinematicStyle!=0||c->cinematicMixedMask!=0);
  i.inventory=source_entities::enabled.load()||source_entities::browseRequested.load();
  i.diagnostic=build::diagnostics&&(c->cameraDiagnostics||(i.enabled&&(c->debugOverlay||c->worldTestAnchor||c->wallDebug)));
  return runtime_demand::select(i);
@@ -1177,17 +1178,14 @@ void startExternalCameraTest(){
 unsigned cinematicTraceBudget=0;
 bool cinematicPathClear(Vec3 from,Vec3 to){
  if(!externalCameraTrace||!wall::finite(from)||!wall::finite(to)||cinematicTraceBudget<7)return false;
+ // Preserve the old logical planning budget (7 units per path), even though
+ // one verified sweep replaces the seven individual queries.
  cinematicTraceBudget-=7;
- // Bounded world-only clearance sampling, not a full swept hull. No new hooks.
- constexpr Vec3 offsets[]={{0,0,0},{5,0,0},{-5,0,0},{0,5,0},{0,-5,0},{0,0,5},{0,0,-5}};
- for(const auto offset:offsets){
-  trace::Result result;
-  if(!source_walls::castWorld(externalCameraTrace,from+offset,to+offset,result)){
-   externalCameraTrace=nullptr;note("Cinematic trace rejected; rotation-only fallback");return false;
-  }
-  if(result.startSolid||result.allSolid||result.fraction<.999f)return false;
+ trace::Result result;
+ if(!source_walls::castHull(externalCameraTrace,from,to,result)){
+  externalCameraTrace=nullptr;note("Cinematic hull rejected; rotation-only fallback");return false;
  }
- return true;
+ return !result.startSolid&&!result.allSolid&&result.fraction>=.999f;
 }
 // Actor identity and network origin are independent of the detached eye.
 cinematic::Actor readCinematicActor(const GameCameraFrame& frame,uint64_t at){
@@ -1215,11 +1213,16 @@ bool cinematicRay(Vec3 from,Vec3 to,trace::Result& hit){
  if(!source_walls::castWorld(externalCameraTrace,from,to,hit)){externalCameraTrace=nullptr;return false;}
  return true;
 }
+bool cinematicSightRay(Vec3 from,Vec3 to,trace::Result& hit){
+ if(!externalCameraTrace)return false;
+ if(!source_walls::castSight(externalCameraTrace,from,to,hit)){externalCameraTrace=nullptr;return false;}
+ return true;
+}
 bool cinematicActorVisible(Vec3 eye,const cinematic::Actor& actor){
  auto right=normalize(Vec3{eye.y-actor.center.y,actor.center.x-eye.x,0});
  unsigned visible=0;
  for(Vec3 sample:{actor.center,actor.center+Vec3{0,0,26},actor.center+Vec3{0,0,-20},actor.center+right*14,actor.center-right*14}){
-  trace::Result hit;if(cinematicRay(eye,sample,hit)&&!hit.startSolid&&!hit.allSolid&&hit.fraction>=.999f)++visible;
+  trace::Result hit;if(cinematicSightRay(eye,sample,hit)&&!hit.startSolid&&!hit.allSolid&&hit.fraction>=.999f)++visible;
  }
  return visible>=3;
 }
@@ -1275,6 +1278,7 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
  if(!wasActive){if(pollAt<nextAfkIdlePoll.load())return;nextAfkIdlePoll=pollAt+1000;}
  if(!frame.active){
   const auto state=source_camera::captureState.load();
+  if(state==7)return; // demand-idle notification is not a level exit
   if(externalCameraInitialized&&externalCameraEpoch==frame.epoch&&(state==3||state==4)){
    // Invalid post-render matrices are not a map exit. Freeze planning, but
    // renew the live external view rather than issuing Request(0).
@@ -1413,13 +1417,13 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
   if(!cinematicBirdSample||at-cinematicBirdSample>=200){
    cinematicBirdSample=at;
    auto sampleFrame=source_entities::captureCinematic(frame);
-   auto sight=[](Vec3 a,Vec3 b){trace::Result hit;return cinematicRay(a,b,hit)&&!hit.startSolid&&!hit.allSolid&&hit.fraction>=.999f;};
+   auto sight=[](Vec3 a,Vec3 b){trace::Result hit;return cinematicSightRay(a,b,hit)&&!hit.startSolid&&!hit.allSolid&&hit.fraction>=.999f;};
    cinematicBird.scene.sample(at,actor,sampleFrame,sight);
    if(cinematicBirdCombat!=cinematicBird.scene.combatHandle){cinematicBirdCombat=cinematicBird.scene.combatHandle;note(cinematicBirdCombat?"Bird combat focus selected":"Bird advance focus resumed");}
   }
   cinematicTraceBudget=280;
   unsigned sightBudget=384;
-  auto sight=[&](Vec3 a,Vec3 b){if(!sightBudget)return false;--sightBudget;trace::Result hit;return cinematicRay(a,b,hit)&&!hit.startSolid&&!hit.allSolid&&hit.fraction>=.999f;};
+  auto sight=[&](Vec3 a,Vec3 b){if(!sightBudget)return false;--sightBudget;trace::Result hit;return cinematicSightRay(a,b,hit)&&!hit.startSolid&&!hit.allSolid&&hit.fraction>=.999f;};
   auto space=[&](Vec3 a){unsigned count=0;for(Vec3 offset:{Vec3{32,0,0},Vec3{-32,0,0},Vec3{0,32,0},Vec3{0,-32,0},Vec3{0,0,32}})if(sight(a,a+offset))++count;return float(count)/5.f;};
   birdDecision=cinematicBird.update(at,dt,current,actor,cinematic::birdLens(frame),cinematicPathBlocked,cinematicPathClear,sight,space);
   if(birdDecision.event)note(std::string("Bird ")+birdDecision.event+" distance="+std::to_string(length(current.eye-actor.center))+" target height="+std::to_string(birdDecision.pose.eye.z-actor.center.z)+" cap="+std::to_string(birdDecision.speedCap));
@@ -1464,7 +1468,7 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
   cinematicGround.update(groundIndex,at,unsigned(std::max(0,config->lingerMs)+std::max(0,config->transition)),panelStyle==cinematic::Style::Bird,[&](wall::Panel& panel){
    return cinematic::findGround(actor,panelEye,cinematicRay,[&](const wall::Panel& candidate){return wallscene::onScreen(candidate,frame,float(frame.width),float(frame.height));},panel);
   });
-  cinematicGround.refresh(at,panelEye,cinematicRay);
+  cinematicGround.refresh(at,panelEye,cinematicSightRay);
  }
  if(config->cinematicLyrics&&panelStyle!=cinematic::Style::Mixed&&(cinematicRecovery.active||!cinematic::surfaceStyle(externalDirector.active)||!cinematicPanels.ready)){
   if(!cinematicDynamicPanel){cinematicPanels={};cinematicPanels.epoch=actor.epoch;cinematicPanels.serial=++cinematicSerial;cinematicPanels.ready=true;cinematicDynamicPanel=true;}
@@ -1486,8 +1490,8 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
   const bool sameGeometry=prior->panels.serial==shot.panels.serial&&prior->dynamic==shot.dynamic&&(!shot.dynamic||prior->style==shot.style);
   if(!sameGeometry||at>=cinematicVisibilityAt){
    cinematicVisibilityAt=at+100;shot.visibilityTick=at;
-   shot.firstVisible=panelStyle!=cinematic::Style::Bird&&trace::visible(shot.panels.first,panelEye,cinematicRay);
-   shot.secondVisible=shot.panels.hasSecond&&trace::visible(shot.panels.second,panelEye,cinematicRay);
+   shot.firstVisible=panelStyle!=cinematic::Style::Bird&&trace::visible(shot.panels.first,panelEye,cinematicSightRay);
+   shot.secondVisible=shot.panels.hasSecond&&trace::visible(shot.panels.second,panelEye,cinematicSightRay);
   }else{shot.visibilityTick=prior->visibilityTick;shot.firstVisible=prior->firstVisible;shot.secondVisible=prior->secondVisible;}
   std::atomic_store(&cinematicLyricShot,std::make_shared<const CinematicLyricShot>(std::move(shot)));
  }

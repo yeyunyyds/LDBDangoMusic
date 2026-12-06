@@ -96,6 +96,7 @@ inline std::optional<Record> readRecord(unsigned i,const wire::Entry& entry,uint
  if(!cinematicOnly){r.worldModelIndex=field<int>(base,info,"m_iWorldModelIndex",0);auto carry=field<uint8_t>(base,info,"m_isCarryable",0);if(carry&&*carry<=1)r.isCarryable=*carry!=0;r.effects=field<int>(base,info,"m_fEffects",0);}
  r.networkOrigin=vectorField(base,info,"m_vecOrigin");r.networkAngles=vectorField(base,info,"m_angRotation");r.team=field<int>(base,info,"m_iTeamNum",0);r.zombieClass=field<int>(base,info,"m_zombieClass",0);r.character=field<int>(base,info,"m_survivorCharacter",0);r.health=field<int>(base,info,"m_iHealth",0);r.lifeState=field<uint8_t>(base,info,"m_lifeState",0);
  if(cinematicOnly){
+  r.observerTarget=field<uint32_t>(base,info,"m_hObserverTarget",0);
   auto pitch=field<float>(base,info,"m_angEyeAngles[0]",1),yaw=field<float>(base,info,"m_angEyeAngles[1]",1);
   if(pitch&&yaw&&std::isfinite(*pitch)&&std::isfinite(*yaw))r.aimAngles=Vec3{*pitch,*yaw,0};
   auto ghost=field<uint8_t>(base,info,"m_isGhost",0),incap=field<uint8_t>(base,info,"m_isIncapacitated",0);
@@ -165,7 +166,7 @@ inline Frame capturePlayers(const GameCameraFrame& camera,unsigned count){
  for(unsigned index=1;index<=std::min(count,64u)&&index<profile::MaxNetworked;++index){
   wire::Entry entry;uint32_t net=0;
   if(!wire::load(reader,entries+index*sizeof(wire::Entry),entry)||!entry.entity||!wire::load(reader,object+profile::CacheOffset+index*8,net)||!net)continue;
-  auto record=readRecord(index,entry,net,f);if(record)f.records.push_back(std::move(*record));
+  auto record=readRecord(index,entry,net,f,true);if(record)f.records.push_back(std::move(*record));
  }
  return f;
 }
@@ -174,9 +175,10 @@ inline Frame captureLocal(const GameCameraFrame& camera,unsigned index){
  if(index>=profile::MaxNetworked||!prepare(camera,f))return f;
  auto object=uint32_t(reinterpret_cast<uintptr_t>(list));wire::Entry entry;
  auto entries=uint32_t(int64_t(object)+profile::EntryBaseDelta);
- if(!wire::load(reader,entries+index*sizeof(wire::Entry),entry)||!entry.entity)return f;
- auto handle=wire::handle(index,entry.serial);if(!handle)return f;
- return captureSelected(camera,{true,camera.epoch,*handle},*handle);
+ uint32_t net=0;
+ if(!wire::load(reader,entries+index*sizeof(wire::Entry),entry)||!entry.entity||!wire::load(reader,object+profile::CacheOffset+index*8,net)||!net)return f;
+ auto record=readRecord(index,entry,net,f,true);if(record)f.records.push_back(std::move(*record));
+ return f;
 }
 inline void captureFollow(const GameCameraFrame& camera,const inventory::FollowRequest& request){
  gnomeBridge.begin(request);auto f=captureSelected(camera,request,gnomeBridge.current);

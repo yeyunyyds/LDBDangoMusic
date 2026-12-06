@@ -2,6 +2,7 @@
 #include <cassert>
 using namespace dango::runtime_demand;
 int main(){
+ assert(!externalFrame(true,false,999,1000));assert(externalFrame(true,false,1000,1000));assert(externalFrame(true,true,999,1000));assert(!externalFrame(false,false,1000,1000));
  Input i;i.enabled=true;i.world=true;i.autoConfigured=true;i.manualConfigured=true;
  assert(!select(i).camera&&!select(i).automatic&&!select(i).manual);
  i.metadata=true;assert(select(i).camera&&!select(i).automatic);

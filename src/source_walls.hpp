@@ -53,22 +53,40 @@ inline bool connect(){
 inline bool __fastcall rejectEntity(void*,void*,void*,int){return false;}
 inline int __fastcall worldOnly(void*,void*){return 1;}
 inline void* filterMethods[]={reinterpret_cast<void*>(&rejectEntity),reinterpret_cast<void*>(&worldOnly)};
+inline int __fastcall worldAndProps(void*,void*){return 0;}
+inline void* propFilterMethods[]={reinterpret_cast<void*>(&rejectEntity),reinterpret_cast<void*>(&worldAndProps)};
 struct Filter {void** methods=filterMethods;};
+enum class Query {Surface,Visibility,Camera};
+// Conservative visibility and motion both include collidable static props;
+// dynamic entities remain excluded pending independent filter validation.
+inline bool query(void* object,Vec3 start,Vec3 end,trace::Result& output,Query kind,float radius=0){
+ if(!object||!wall::finite(start)||!wall::finite(end)||!std::isfinite(radius)||radius<0||radius>32)return false;
+ auto ray=kind==Query::Camera?trace::hull(start,end,radius):trace::ray(start,end);
+ trace::GuardedResult guarded;Filter filter;
+ if(kind!=Query::Surface)filter.methods=propFilterMethods;
+ using Function=void(__thiscall*)(void*,const trace::Ray&,unsigned,void*,trace::Result*);
+ auto table=*reinterpret_cast<void***>(object);reinterpret_cast<Function>(table[5])(object,ray,0x400b,&filter,&guarded.result);
+ if(!guarded.intact()||!(kind==Query::Camera?trace::validHull(guarded.result,start,end,radius):trace::valid(guarded.result,start,end)))return false;
+ output=guarded.result;return true;
+}
+inline bool castSight(void* object,Vec3 start,Vec3 end,trace::Result& output){return query(object,start,end,output,Query::Visibility);}
+inline bool castHull(void* object,Vec3 start,Vec3 end,trace::Result& output,float radius=5){return query(object,start,end,output,Query::Camera,radius);}
 // Shared verified world-only trace contract. Called on the Source frame
 // callback; the camera director does not mutate wall lyric state.
 inline bool castWorld(void* object,Vec3 start,Vec3 end,trace::Result& output){
- if(!object||!wall::finite(start)||!wall::finite(end))return false;
- auto ray=trace::ray(start,end);trace::GuardedResult guarded;Filter filter;
- using Function=void(__thiscall*)(void*,const trace::Ray&,unsigned,void*,trace::Result*);
- auto table=*reinterpret_cast<void***>(object);reinterpret_cast<Function>(table[5])(object,ray,0x400b,&filter,&guarded.result);
- if(!guarded.intact()||!trace::valid(guarded.result,start,end))return false;
- output=guarded.result;return true;
+ return query(object,start,end,output,Query::Surface);
 }
 inline bool cast(Vec3 start,Vec3 end,trace::Result& output){
  if(faulted||!traceObject||!wall::finite(start)||!wall::finite(end))return false;
  ++state.traces;
  if(!castWorld(traceObject,start,end,output)){faulted=true;status("Trace result validation failed; toggle experiment off/on to retry");return false;}
  if(state.traces==1)log("First TraceRay result passed validation; fraction="+std::to_string(output.fraction));return true;
+}
+inline bool visibilityCast(Vec3 start,Vec3 end,trace::Result& output){
+ if(faulted||!traceObject)return false;
+ ++state.traces;
+ if(!castSight(traceObject,start,end,output)){faulted=true;status("Visibility trace validation failed; toggle experiment off/on to retry");return false;}
+ return true;
 }
 // Game-thread demand: preserve manual F8 placement, scheduled placement,
 // retained panels, fixed content, and one-shot configuration cleanup.
@@ -97,7 +115,7 @@ inline void onFrame(const GameCameraFrame& camera){
  uint64_t due=placeAt.load();if(due&&camera.tick>=due&&placeAt.compare_exchange_strong(due,0)){
  trace::Result hit;if(cast(pose.eye,pose.eye+pose.forward*1024,hit)&&trace::wallHit(hit)){
  const float widths[]={80,120,180},heights[]={28,40,60};int size=std::clamp(o.size,0,2);wall::Panel panel;
- if(wall::makeSurfacePanel(hit.end,hit.plane.normal,widths[size],heights[size],camera.epoch,panel,o.surface,pose.forward)&&wallscene::separated(panel,scene.items,40)&&trace::supported(panel,cast)&&trace::visible(panel,pose.eye,cast)){
+ if(wall::makeSurfacePanel(hit.end,hit.plane.normal,widths[size],heights[size],camera.epoch,panel,o.surface,pose.forward)&&wallscene::separated(panel,scene.items,40)&&trace::supported(panel,cast)&&trace::visible(panel,pose.eye,visibilityCast)){
  scene.add(panel,false,t,camera.tick,o);status("Manual panel placed; axes are fixed to the wall");log("Manual panel id="+std::to_string(scene.sequence));nextVisibility=0;
  }else if(!faulted)status("Wall patch unsupported, obstructed or too close to an existing panel");
  }else if(!faulted)status("No suitable wall hit (sky/glass/floor/solid start rejected)");
@@ -113,7 +131,7 @@ inline void onFrame(const GameCameraFrame& camera){
  // 50ms tick. Unchecked snapshots become invisible after 350ms in the renderer.
  if(!faulted&&camera.tick>=nextVisibility&&!scene.items.empty()){
  nextVisibility=camera.tick+50;size_t count=std::min<size_t>(2,scene.items.size());
- for(size_t n=0;n<count;++n){auto& item=scene.items[visibilityCursor++%scene.items.size()];item.visible=trace::visible(item.panel,pose.eye,cast);item.visibleTick=camera.tick;if(faulted)break;}
+ for(size_t n=0;n<count;++n){auto& item=scene.items[visibilityCursor++%scene.items.size()];item.visible=trace::visible(item.panel,pose.eye,visibilityCast);item.visibleTick=camera.tick;if(faulted)break;}
  }
  if(!faulted&&!cleared&&o.automatic&&o.reuse&&searchToken==t.serial&&searchAttempt>=5&&scene.reuseExisting(t,camera.tick,camera,pose,o))status("No new surface; reused existing panel in creation order");
  if(!o.automatic&&!faulted)scene.assignManual(t,camera.tick);
