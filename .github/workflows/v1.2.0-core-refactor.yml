@@ -28,6 +28,9 @@ jobs:
         env:
           DANGO_CXX: i686-w64-mingw32-g++-posix
         run: bash scripts/build-mingw.sh
+      - name: Verify baseline binary identity
+        run: |
+          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: core-refactor A baseline-v2' in b; assert b'Native shadow tick:' not in b"
       - uses: actions/upload-artifact@v4
         with:
           name: DangoMusic-v1.2.0-dev-x86
@@ -39,6 +42,9 @@ jobs:
           DANGO_NATIVE_QUERY_SHADOW: 1
           DANGO_PLUGIN_ONLY: 1
         run: bash scripts/build-mingw.sh
+      - name: Verify shadow binary identity
+        run: |
+          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: core-refactor C native-query-shadow-v2' in b; assert b'Native shadow tick:' in b; assert b'Native batch shadow:' in b; assert b'Native spatial shadow:' in b"
       - uses: actions/upload-artifact@v4
         with:
           name: DangoMusic-v1.2.0-native-query-shadow-x86

@@ -1578,6 +1578,7 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
  if(birdMode){
 #if DANGO_NATIVE_QUERY_SHADOW
   const bool sampleNative=(!cinematicBirdSample||at-cinematicBirdSample>=200)&&source_native_queries::sampleDue(frame.epoch,at);
+  if(sampleNative)note("Native shadow tick: epoch="+std::to_string(frame.epoch)+" batch_disabled="+std::to_string(source_native_queries::disabledBatch)+" spatial_disabled="+std::to_string(source_native_queries::disabledSpatial));
   source_native_queries::BatchCapture nativeBatch;
   source_native_queries::CaptureScope nativeScope(sampleNative&&!source_native_queries::disabledBatch?&nativeBatch:nullptr);
 #endif
@@ -1598,7 +1599,10 @@ void tickExternalCameraTest(const GameCameraFrame& frame){
   auto space=[&](Vec3 a){unsigned count=0;for(Vec3 offset:{Vec3{32,0,0},Vec3{-32,0,0},Vec3{0,32,0},Vec3{0,-32,0},Vec3{0,0,32}})if(sight(a,a+offset))++count;return float(count)/5.f;};
   birdDecision=cinematicBird.update(at,dt,current,actor,cinematic::birdLens(frame),cinematicPathBlocked,cinematicPathClear,sight,space);
 #if DANGO_NATIVE_QUERY_SHADOW
-  if(sampleNative)nativeBatch.compare([](int kind){source_walls::Filter filter;if(kind!=1)filter.methods=source_walls::propFilterMethods;return filter;});
+  if(sampleNative){
+   note("Native shadow tick: collected="+std::to_string(nativeBatch.count));
+   nativeBatch.compare([](int kind){source_walls::Filter filter;if(kind!=1)filter.methods=source_walls::propFilterMethods;return filter;});
+  }
 #endif
   if(birdDecision.event)note(std::string("Bird ")+birdDecision.event+" distance="+std::to_string(length(current.eye-actor.center))+" target height="+std::to_string(birdDecision.pose.eye.z-actor.center.z)+" cap="+std::to_string(birdDecision.speedCap));
   if(birdDecision.native)action=cinematic::Recovery::Action::Native;else if(birdDecision.cut)action=cinematic::Recovery::Action::Cut;
@@ -1693,6 +1697,11 @@ public:
  if(!renderOwner||ownerError==ERROR_ALREADY_EXISTS){duplicate=true;if(renderOwner)CloseHandle(renderOwner);renderOwner=nullptr;note("Duplicate renderer blocked pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());return;}
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
+#if DANGO_NATIVE_QUERY_SHADOW
+ note("Build flavor: core-refactor C native-query-shadow-v2");
+#else
+ note("Build flavor: core-refactor A baseline-v2");
+#endif
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
