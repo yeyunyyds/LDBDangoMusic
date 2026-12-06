@@ -309,7 +309,7 @@ IDirect3DTexture9* uploadGlyph(IDirect3DDevice9* dev,int width,int height,const 
  D3DLOCKED_RECT lock{};
  if(FAILED(texture->LockRect(0,&lock,nullptr,D3DLOCK_DISCARD))){texture->Release();return nullptr;}
  for(int y=0;y<height;++y)std::memcpy(static_cast<char*>(lock.pBits)+y*lock.Pitch,pixels.data()+size_t(y)*width,size_t(width)*sizeof(DWORD));
- texture->UnlockRect();return texture;
+ texture->UnlockRect(0);return texture;
 }
 void releaseImage(const Image& im){if(im.texture)im.texture->Release();if(im.halo)im.halo->Release();}
 void clear(){for(auto& pair:cache)releaseImage(pair.second.image);cache.clear();glyphBytes=0;++glyphCacheGeneration;clearAtlas();}
