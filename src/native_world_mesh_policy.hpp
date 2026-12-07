@@ -37,8 +37,8 @@ struct AtlasLayoutCache {
  }
  void reset(){locations.clear();pages.clear();dirty.clear();}
 };
-inline void writeQuadIndices(uint16_t* indices,unsigned quadIndex){
- auto offset=uint16_t(quadIndex*4);auto out=indices+quadIndex*6;
+inline void writeQuadIndices(uint16_t* indices,unsigned quadIndex,uint16_t firstVertex=0){
+ auto offset=uint16_t(quadIndex*4+firstVertex);auto out=indices+quadIndex*6;
  const uint16_t local[]={0,2,1,1,2,3};
  for(unsigned i=0;i<6;++i)out[i]=uint16_t(offset+local[i]);
 }

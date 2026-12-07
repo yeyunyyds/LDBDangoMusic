@@ -17,6 +17,8 @@ int main(){
  uint16_t indices[12]{};native_world::writeQuadIndices(indices,0);native_world::writeQuadIndices(indices,1);
  const uint16_t target[]={0,2,1,1,2,3,4,6,5,5,6,7};
  for(int i=0;i<12;++i)assert(indices[i]==target[i]);
+ native_world::writeQuadIndices(indices,0,513);native_world::writeQuadIndices(indices,1,513);
+ for(int i=0;i<12;++i)assert(indices[i]==target[i]+513);
  q.vertices[0].u=9;auto bad=uv;bad.u1=bad.u0;assert(!native_world::makeTextQuad(geom,bad,0,q));
  for(unsigned i=0;i<3;++i){auto n=std::make_shared<native_world::Mask>();n->width=900;n->height=900;n->alpha.resize(810000,128);assert(cache.locate(n));}
  assert(cache.pages.size()<=4);

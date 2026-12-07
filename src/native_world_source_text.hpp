@@ -236,7 +236,8 @@ inline bool meshBatch(void* ctx,bool queued,unsigned pageIndex,const std::vector
  const bool valid=desc.position&&desc.color&&desc.uv[0]&&desc.indices&&
    desc.actualSize>=24&&desc.actualSize<=256&&
    desc.positionSize==desc.actualSize&&desc.colorSize==desc.actualSize&&desc.uvSize[0]==desc.actualSize&&
-   desc.indexSize!=0&&writable(desc.position,size_t(nv)*desc.positionSize)&&
+   desc.indexSize!=0&&desc.firstVertex>=0&&uint64_t(desc.firstVertex)+unsigned(nv)<=65535&&
+   writable(desc.position,size_t(nv)*desc.positionSize)&&
    writable(desc.color,size_t(nv)*desc.colorSize)&&writable(desc.uv[0],size_t(nv)*desc.uvSize[0])&&
    writable(desc.indices,size_t(ni)*sizeof(uint16_t));
  if(!valid){
@@ -255,7 +256,7 @@ inline bool meshBatch(void* ctx,bool queued,unsigned pageIndex,const std::vector
    std::memcpy(color,&v.argb,sizeof(v.argb));
    const float coords[2]={v.u,v.v};std::memcpy(uv,coords,sizeof(coords));
   }
-  writeQuadIndices(desc.indices,unsigned(q));
+  writeQuadIndices(desc.indices,unsigned(q),uint16_t(desc.firstVertex));
  }
  reinterpret_cast<Unlock>(methods[unlockMeshSlot])(mesh,nv,ni,desc);
  reinterpret_cast<Draw>(methods[drawMeshSlot])(mesh,-1,0);
