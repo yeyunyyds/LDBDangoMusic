@@ -33,17 +33,17 @@ inline bool owns(const void* p,HMODULE m){HMODULE owner=nullptr;return p&&GetMod
 using RenderFn=void(__thiscall*)(void*,void*);using EventFn=void(__thiscall*)(void*);
 inline RenderFn originalRender=nullptr;inline EventFn originalShutdown=nullptr,originalLevelShutdown=nullptr;
 inline thread_local int renderScope=0;
-inline GameCameraFrame readFrame(bool active,unsigned& state){
+inline GameCameraFrame readFrame(bool active,unsigned& state,CameraPose* validatedPose=nullptr){
  GameCameraFrame f;f.epoch=epoch;f.tick=GetTickCount64();
  if(active&&engine){auto vt=*reinterpret_cast<void***>(engine);using Bool=bool(__thiscall*)(void*);using Size=void(__thiscall*)(void*,int&,int&);using Matrix=const Matrix4&(__thiscall*)(void*);
  if(!reinterpret_cast<Bool>(vt[InGameSlot])(engine))state=1;
  else if(reinterpret_cast<Bool>(vt[LoadingSlot])(engine))state=2;
  else{int w=0,h=0;reinterpret_cast<Size>(vt[ScreenSizeSlot])(engine,w,h);f.width=w>0?uint32_t(w):0;f.height=h>0?uint32_t(h):0;
  const auto& clip=reinterpret_cast<Matrix>(vt[WorldClipSlot])(engine);const auto& view=reinterpret_cast<Matrix>(vt[WorldViewSlot])(engine);
- if(readable(&clip,64)&&readable(&view,64)){std::memcpy(f.worldToClip.data(),&clip,64);std::memcpy(f.worldToView.data(),&view,64);CameraPose pose;state=cameraPose(f,pose)?5:4;if(state==5)f.active=1;}else state=3;}}
+ if(readable(&clip,64)&&readable(&view,64)){std::memcpy(f.worldToClip.data(),&clip,64);std::memcpy(f.worldToView.data(),&view,64);CameraPose pose;state=cameraPose(f,pose)?5:4;if(state==5){f.active=1;if(validatedPose)*validatedPose=pose;}}else state=3;}}
  return f;
 }
-inline bool currentRenderFrame(GameCameraFrame& frame){if(renderScope!=1||!hooked)return false;unsigned state=6;frame=readFrame(true,state);return state==5;}
+inline bool currentRenderFrame(GameCameraFrame& frame,CameraPose* validatedPose=nullptr){if(renderScope!=1||!hooked)return false;unsigned state=6;frame=readFrame(true,state,validatedPose);return state==5;}
 inline void capture(bool active,unsigned inactiveState=6){unsigned state=inactiveState;if(active&&engine)++capturedFrames;auto f=readFrame(active,state);
  captureState=state;unsigned bit=1u<<state;if(!(seenCaptureStates.fetch_or(bit)&bit))log(std::string("Source capture: ")+captureStatus(state));
  std::atomic_store(&snapshot,std::make_shared<const GameCameraFrame>(f));if(auto listener=frameListener.load(std::memory_order_acquire))listener(f);

@@ -17,12 +17,12 @@ inline thread_local IDirect3DDevice9* installed=nullptr;
 inline thread_local IDirect3DDevice9* diagnosticInstalled=nullptr;
 inline thread_local IDirect3DStateBlock9* block=nullptr;
 inline thread_local IDirect3DDevice9* blockOwner=nullptr;
-inline thread_local unsigned width=0,height=0;
+inline thread_local unsigned width=0,height=0,maxTargets=0;
 inline thread_local bool attempted=false,handled=false,busy=false,occlusion=true;
 inline thread_local uint64_t frames=0,hits=0,success=0,verified=0,missing=0,conflicts=0;
 inline Draw draw=nullptr;
 inline void disarm(){armed.store(nullptr,std::memory_order_release);}
-inline void release(){disarm();if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;attempted=handled=false;}
+inline void release(){disarm();if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;width=height=maxTargets=0;attempted=handled=false;}
 inline bool hdr(D3DFORMAT f){return f==D3DFMT_A16B16G16R16F||f==D3DFMT_A32B32G32R32F||f==D3DFMT_A2R10G10B10||f==D3DFMT_A2B10G10R10;}
 inline bool setup(IDirect3DDevice9* d){
  bool ok=true;auto c=[&](HRESULT hr){if(FAILED(hr))ok=false;};
@@ -35,10 +35,10 @@ inline bool setup(IDirect3DDevice9* d){
 }
 inline void candidate(IDirect3DDevice9* d,const D3DVIEWPORT9& next){
  D3DVIEWPORT9 vp{};if(FAILED(d->GetViewport(&vp))||vp.X||vp.Y||vp.Width!=width||vp.Height!=height||!boundary(vp.MinZ,vp.MaxZ,next.MinZ,next.MaxZ))return;
- Ref<IDirect3DSurface9> rt,ds;D3DSURFACE_DESC a{},b{};D3DCAPS9 caps{};
+ Ref<IDirect3DSurface9> rt,ds;D3DSURFACE_DESC a{},b{};
  if(FAILED(d->GetRenderTarget(0,&rt.p))||!rt.p||FAILED(rt.p->GetDesc(&a))||!hdr(a.Format)||a.Width!=width||a.Height!=height||
- FAILED(d->GetDepthStencilSurface(&ds.p))||!ds.p||FAILED(ds.p->GetDesc(&b))||a.Width!=b.Width||a.Height!=b.Height||a.MultiSampleType!=b.MultiSampleType||a.MultiSampleQuality!=b.MultiSampleQuality||FAILED(d->GetDeviceCaps(&caps)))return;
- for(unsigned i=1;i<std::min<unsigned>(caps.NumSimultaneousRTs,4);++i){Ref<IDirect3DSurface9> extra;auto hr=d->GetRenderTarget(i,&extra.p);if(extra.p||(FAILED(hr)&&hr!=D3DERR_NOTFOUND))return;}
+ FAILED(d->GetDepthStencilSurface(&ds.p))||!ds.p||FAILED(ds.p->GetDesc(&b))||a.Width!=b.Width||a.Height!=b.Height||a.MultiSampleType!=b.MultiSampleType||a.MultiSampleQuality!=b.MultiSampleQuality||!maxTargets)return;
+ for(unsigned i=1;i<maxTargets;++i){Ref<IDirect3DSurface9> extra;auto hr=d->GetRenderTarget(i,&extra.p);if(extra.p||(FAILED(hr)&&hr!=D3DERR_NOTFOUND))return;}
  attempted=true;++hits;depth_calibration::boundary(rt.p,ds.p);
  if(depth_calibration::sampling){if(!depth_calibration::matched)++missing;else ++verified;if(depth_calibration::ambiguous)++conflicts;}
  Ref<IDirect3DVertexBuffer9> stream;UINT offset=0,stride=0;
@@ -67,9 +67,12 @@ inline bool arm(IDirect3DDevice9* d,Draw fn,bool z){
  if(installed!=d){if(!l4npresent::patch(l4npresent::runtime(),d,47,reinterpret_cast<void*>(&viewport)))return false;installed=d;}
  if(blockOwner!=d){release();blockOwner=d;}
  if(!block&&(FAILED(d->CreateStateBlock(D3DSBT_ALL,&block))||!block))return false;
- Ref<IDirect3DSurface9> back;D3DSURFACE_DESC desc{};
- if(FAILED(d->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back.p))||!back.p||FAILED(back.p->GetDesc(&desc)))return false;
- width=desc.Width;height=desc.Height;draw=fn;occlusion=z;++frames;
+ if(!width||!height||!maxTargets){
+  Ref<IDirect3DSurface9> back;D3DSURFACE_DESC desc{};D3DCAPS9 caps{};
+  if(FAILED(d->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back.p))||!back.p||FAILED(back.p->GetDesc(&desc))||!desc.Width||!desc.Height||FAILED(d->GetDeviceCaps(&caps))||!caps.NumSimultaneousRTs)return false;
+  width=desc.Width;height=desc.Height;maxTargets=std::min<unsigned>(caps.NumSimultaneousRTs,4);
+ }
+ draw=fn;occlusion=z;++frames;
  if(diagnosticInstalled!=d){if(!l4npresent::patch(l4npresent::runtime(),d,82,reinterpret_cast<void*>(&indexed)))return false;diagnosticInstalled=d;}
  const auto now=GetTickCount64();const auto& profile=depth_calibration::profile;
  const bool ready=profile.ready(now);

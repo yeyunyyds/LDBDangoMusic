@@ -39,10 +39,9 @@ inline bool cameraPose(const GameCameraFrame& frame,CameraPose& pose){
  auto& m=frame.worldToClip;float plane=length({m[12],m[13],m[14]});float eyeW=m[12]*pose.eye.x+m[13]*pose.eye.y+m[14]*pose.eye.z+m[15];if(plane<1e-5f||!std::isfinite(eyeW)||std::abs(eyeW)/plane>.1f)return false;
  return std::abs(dot)<.05f;
 }
-inline bool usableCamera(const GameCameraFrame& f,uint64_t tick){
- if(f.active!=1||f.width<64||f.height<64||f.width>32768||f.height>32768||tick<f.tick||tick-f.tick>500)return false;
- CameraPose pose;return cameraPose(f,pose);
-}
+inline bool cameraFrameFresh(const GameCameraFrame& f,uint64_t tick){return f.active==1&&f.width>=64&&f.height>=64&&f.width<=32768&&f.height<=32768&&tick>=f.tick&&tick-f.tick<=500;}
+inline bool usableCamera(const GameCameraFrame& f,uint64_t tick,CameraPose& pose){return cameraFrameFresh(f,tick)&&cameraPose(f,pose);}
+inline bool usableCamera(const GameCameraFrame& f,uint64_t tick){CameraPose pose;return usableCamera(f,tick,pose);}
 struct Placement {float x=0,y=0,scale=1;};
 inline Vec3 anchorAt(const CameraPose& pose,float distance,float side,float height){return pose.eye+pose.forward*distance+pose.right*side+pose.up*height;}
 inline bool projectAnchor(const GameCameraFrame& frame,Vec3 anchor,float width,float height,float worldHeight,int fontSize,Placement& placement){

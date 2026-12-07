@@ -119,3 +119,6 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc -Ivendor 
 
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/depth_calibration_test.cpp -o build/depth_calibration_test
 ./build/depth_calibration_test
+
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/world_follow_convergence_test.cpp -o build/world_follow_convergence_test
+./build/world_follow_convergence_test

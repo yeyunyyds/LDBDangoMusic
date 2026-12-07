@@ -30,10 +30,10 @@ jobs:
         run: bash scripts/build-mingw.sh
       - name: Verify integrated ABCD binary identity
         run: |
-          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b; assert b'WORLD FOLLOW A2V RC1 calibrated projection' in b"
+          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b; assert b'WORLD FOLLOW A2V RC2 calibrated projection' in b"
       - uses: actions/upload-artifact@v4
         with:
-          name: DangoMusic-v1.2.0-world-follow-RC1-x86
+          name: DangoMusic-v1.2.0-world-follow-RC2-x86
           path: build/L4D2DangoMusic.dll
           if-no-files-found: error
   native-fixtures:

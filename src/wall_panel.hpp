@@ -48,10 +48,12 @@ inline bool projectVertex(const Matrix4& m,Vec3 p,float width,float height,float
 }
 // Projection-only prototype: near-plane crossings are rejected as a whole.
 // No scene occlusion or wall-extent validation is implied by this function.
-inline bool projectPanel(const Panel& p,const GameCameraFrame& camera,float width,float height,std::array<Vertex,4>& vertices){
- if(!camera.active||p.epoch!=camera.epoch||!std::isfinite(p.width)||!std::isfinite(p.height)||p.width<=0||p.height<=0)return false;CameraPose pose;if(!cameraPose(camera,pose)||dot(p.normal,pose.eye-p.center)<=.001f)return false;
+// Call only with a pose validated against this exact camera matrix.
+inline bool projectPanel(const Panel& p,const GameCameraFrame& camera,const CameraPose& pose,float width,float height,std::array<Vertex,4>& vertices){
+ if(!camera.active||p.epoch!=camera.epoch||!std::isfinite(p.width)||!std::isfinite(p.height)||p.width<=0||p.height<=0||dot(p.normal,pose.eye-p.center)<=.001f)return false;
  std::array<WorldVertex,4> geometry;if(!worldQuad(p,geometry))return false;
  for(size_t i=0;i<4;++i)if(!projectVertex(camera.worldToClip,geometry[i].position,width,height,geometry[i].u,geometry[i].v,vertices[i]))return false;
  return true;
 }
+inline bool projectPanel(const Panel& p,const GameCameraFrame& camera,float width,float height,std::array<Vertex,4>& vertices){CameraPose pose;if(!cameraPose(camera,pose))return false;return projectPanel(p,camera,pose,width,height,vertices);}
 }
