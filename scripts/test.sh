@@ -122,3 +122,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/dep
 
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/world_follow_convergence_test.cpp -o build/world_follow_convergence_test
 ./build/world_follow_convergence_test
+
+# Native world stage geometry/primary-view policy (portable)
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/native_world_policy_test.cpp -o build/native_world_policy_test
+./build/native_world_policy_test

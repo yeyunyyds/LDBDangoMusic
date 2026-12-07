@@ -56,6 +56,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "camera_diagnostics.hpp"
 #include "source_camera.hpp"
 #include "world_follow_d3d.hpp"
+#include "native_world_stage.hpp"
 #include "source_roster.hpp"
 #include "source_walls.hpp"
 #include "source_entities.hpp"
@@ -941,12 +942,13 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  if(route!=previousRoute&&(route==4||previousRoute==4)){worldPeakEntries.clear();worldLyricLifecycle.reset();}
  if(!preview&&route!=previousRoute){note(std::string("Lyric route: ")+(route==3?"cinematic":route==4?"world-follow":route==2?"entity":route==1?"wall":"world"));if(previousRoute==0)worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);if(route!=2){entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();}previousRoute=route;}
  if(cfg.enabled&&cfg.worldLyrics&&build::diagnostics&&cfg.debugOverlay&&!preview&&!wallMode){auto status=image(dev,cameraValid?std::string("GAME CAMERA: ACTIVE"):std::string("GAME CAMERA: ")+source_camera::status()+" - screen fallback");draw(dev,status,16,cfg.demo?64.f:16.f,std::min(.65f,desc.Width*.9f/std::max(status.width,1)),.8f,cameraValid?0x99ffbb:0xffcc88);}
- if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();prepareFollowWorldSample(dev,gameFrame);}
+ if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();if(!native_world::testing())prepareFollowWorldSample(dev,gameFrame);}
  else if(!cfg.enabled&&!preview&&!followPositionPreview.load()){}
  else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid,pose,float(desc.Width),float(desc.Height));}
  else if(cinematicRoute){
   drawCinematicLyrics(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height),*state,display,at);
  }
+ else if(followRoute&&native_world::testing()){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();}
  else if(followRoute){
   worldDrawn=true;
   auto& missingSince=worldFollowMissingSince;auto fallbackTick=uint64_t(now());
@@ -1029,6 +1031,7 @@ BOOL WINAPI presentEnter(void*) noexcept {
 }
 void WINAPI presentLeave(void*) noexcept {lifetime::callbacks.fetch_sub(1);}
 HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
+ native_world::poll();
  world_follow::disarm();
  depth_calibration::begin(false);
  followWorld.clearPlan();worldFrameDevice=frame->device;
@@ -1058,7 +1061,7 @@ HRESULT WINAPI presentDraw(void*,const l4npresent::Draw* draw){
 void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
  preparedPlan.reset();if(outcome==l4npresent::RestoreFailed)++restoreErrors;
  try{
-  if(outcome==l4npresent::Drawn&&followWorld.ready&&!lifetime::closing.load()){
+  if(outcome==l4npresent::Drawn&&followWorld.ready&&!native_world::testing()&&!lifetime::closing.load()){
    if(world_follow::arm(worldFrameDevice,&drawFollowWorld,cfg.worldFollowOcclusion)){if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow active");}}
    else{static bool reported=false;if(!reported){reported=true;if(logger)logger(plugin_log::Warning,"WorldFollow early backend unavailable; using configured fallback");}world_follow::release();worldFollowLogStop();}
   }else{world_follow::release();worldFollowLogStop();}
@@ -1879,13 +1882,13 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.0 ABCD active");
- note("Build flavor: v1.2.0 WORLD FOLLOW A2V production calibrated projection");
+ note("Build flavor: v1.2.0 NATIVE WORLD N1-N3 stage and native mesh probe");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
  started=load(pluginDirectory);if(!started){CloseHandle(renderOwner);renderOwner=nullptr;}source_camera::logger=note;if(started){source_camera::frameListener=captureSourceFeatures;source_camera::captureDemand=cameraCaptureNeeded;source_camera::shutdownListener=shutdownFromEngine;}}
- void OnModuleLoaded(const char* name,std::uintptr_t handle)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!name)return;std::string n(name);if(n=="client"||n=="client.dll")source_camera::clientModule=reinterpret_cast<HMODULE>(handle);if(n=="engine"||n=="engine.dll")source_camera::engineModule=reinterpret_cast<HMODULE>(handle);source_camera::connect();}
- void OnGameLaunch()override{lifetime::Guard guard;if(!guard)return;start();if(!started)return;if(!source_camera::clientModule)source_camera::clientModule=GetModuleHandleW(L"client.dll");if(!source_camera::engineModule)source_camera::engineModule=GetModuleHandleW(L"engine.dll");source_camera::connect();}
+ void OnModuleLoaded(const char* name,std::uintptr_t handle)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!name)return;std::string n(name);if(n=="client"||n=="client.dll")source_camera::clientModule=reinterpret_cast<HMODULE>(handle);if(n=="engine"||n=="engine.dll")source_camera::engineModule=reinterpret_cast<HMODULE>(handle);source_camera::connect();native_world::connect();}
+ void OnGameLaunch()override{lifetime::Guard guard;if(!guard)return;start();if(!started)return;if(!source_camera::clientModule)source_camera::clientModule=GetModuleHandleW(L"client.dll");if(!source_camera::engineModule)source_camera::engineModule=GetModuleHandleW(L"engine.dll");source_camera::connect();native_world::connect();}
  void OnD3DDeviceCreated(void* pointer,bool)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!pointer)return;
  const l4npresent::Client client{sizeof(l4npresent::Client),l4npresent::Version,l4npresent::Dango,nullptr,&presentEnter,&presentLeave,&presentPrepare,&presentDraw,&presentFinish,&presentCreated,&presentBeforeReset,&presentAfterReset};
  auto hr=presentEndpoint.connect(client,static_cast<IDirect3DDevice9*>(pointer));
@@ -1902,7 +1905,7 @@ public:
   while(lifetime::callbacks.load()&&GetTickCount64()<deadline)Sleep(1);
   if(lifetime::callbacks.load()){note("DangoMusic shutdown deferred: callbacks in flight; module retained");stopStarted=false;return;}
   if(!disconnectPresent()){note("DangoMusic shutdown deferred: Present Broker transaction active");stopStarted=false;return;}
-  stopExternalCameraTest();source_camera::shutdownListener=nullptr;source_camera::stop();if(started){shutdown();started=false;}
+  stopExternalCameraTest();native_world::summary("shutdown");native_world::stop();source_camera::shutdownListener=nullptr;source_camera::stop();if(started){shutdown();started=false;}
   if(renderOwner){CloseHandle(renderOwner);renderOwner=nullptr;}
   note("DangoMusic shutdown complete");
  }
