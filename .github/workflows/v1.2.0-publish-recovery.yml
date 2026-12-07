@@ -1,0 +1,58 @@
+name: Recover verified v1.2.0 release
+on:
+  push:
+    branches: [release/v1.2.0-publish-recovery]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-l4d2dangomusic-v1.2.0
+  cancel-in-progress: false
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: L4D2DangoMusic-1.2.0-release-assets
+          path: release-assets
+          run-id: 47742318376
+          github-token: ${{ github.token }}
+      - name: Verify original successful jobs and uploaded draft assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          source=fc928bcb9cb36a83d146c983d383def17da6858c
+          endpoint="repos/$GH_REPO/releases/471775853"
+          retry() { local i; for i in 1 2 3 4 5; do "$@" && return 0; sleep "$i"; done; return 1; }
+          test "$(retry gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$source"
+          retry gh api "repos/$GH_REPO/actions/runs/47742318376/jobs" > /tmp/jobs.json
+          jq -e '[.jobs[] | select((.name=="build" or .name=="native-smoke") and .conclusion=="success")] | length==2' /tmp/jobs.json
+          (cd release-assets && sha256sum -c *.sha256)
+          retry gh api "$endpoint" > /tmp/release.json
+          SOURCE="$source" python3 - <<'PY'
+          import hashlib,json,pathlib,os,zipfile
+          release=json.load(open('/tmp/release.json'))
+          assert release['tag_name']=='v1.2.0' and release['target_commitish']==os.environ['SOURCE']
+          local={p.name:p for p in pathlib.Path('release-assets').iterdir()}
+          assert set(local)=={'L4D2DangoMusic-1.2.0-l4n.zip','L4D2DangoMusic-1.2.0-l4n.zip.sha256'}
+          assert {a['name'] for a in release['assets']}==set(local)
+          for a in release['assets']:
+              p=local[a['name']]
+              assert a['state']=='uploaded' and a['size']==p.stat().st_size
+              assert a['digest']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
+          with zipfile.ZipFile(local['L4D2DangoMusic-1.2.0-l4n.zip']) as z:
+              assert z.testzip() is None
+              assert '/tree/'+os.environ['SOURCE'] in z.read('README.md').decode()
+          PY
+          test "$(retry gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" = "$source"
+          if jq -e '.draft==true' /tmp/release.json >/dev/null; then
+            retry gh api --method PATCH "$endpoint" -F draft=false -F prerelease=false -f make_latest=true > /tmp/published.json
+          else
+            cp /tmp/release.json /tmp/published.json
+          fi
+          jq -e '.draft==false and .prerelease==false and .tag_name=="v1.2.0"' /tmp/published.json
+          test "$(retry gh api "repos/$GH_REPO/git/ref/tags/v1.2.0" --jq .object.sha)" = "$source"
+          jq '{html_url,tag_name,draft,assets:[.assets[].name]}' /tmp/published.json
