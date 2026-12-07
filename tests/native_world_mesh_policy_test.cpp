@@ -1,5 +1,6 @@
 #include "native_world_mesh_policy.hpp"
 #include <cassert>
+#include <cstring>
 #include <cmath>
 using namespace dango;
 int main(){
