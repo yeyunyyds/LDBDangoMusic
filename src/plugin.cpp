@@ -633,7 +633,7 @@ void prepareFollowWorld(IDirect3DDevice9* dev,const GameCameraFrame& camera,cons
 }
 
 void publishNativeFollowLayout(){
- if(!native_world::testing()||native_world::mode.load()!=4)return;
+ if(!native_world::testing()||native_world::mode.load()<4)return;
  const auto& f=followWorld;native_world::Layout layout;
  layout.epoch=f.epoch;layout.tick=f.tick;layout.style=cfg.worldFollowLayout;layout.followMs=cfg.worldFollowMs;
  layout.distance=cfg.worldFollowDistance;layout.tilt=cfg.worldFollowTilt;layout.height=cfg.worldFollowHeight;
@@ -860,7 +860,7 @@ runtime_demand::Source sourceDemand(){
  runtime_demand::Input i;
  const auto c=std::atomic_load(&settings);
  const auto follow=std::atomic_load(&followSettings);
- const bool nativeLyricPreview=native_world::mode.load()==4;
+ const bool nativeLyricPreview=native_world::mode.load()>=4;
  i.enabled=c->enabled;i.demo=c->demo;i.world=c->worldLyrics||c->worldFollow||worldFollowPreview.load()||nativeLyricPreview;
  i.preview=positionPreview.load()||worldFollowPreview.load()||nativeLyricPreview;i.wallPreview=wallPositionPreview.load();i.followPreview=followPositionPreview.load();
  i.sample=follow->sample;i.menu=nativeHud.isOpen();
@@ -956,7 +956,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  if(route!=previousRoute&&(route==4||previousRoute==4)){worldPeakEntries.clear();worldLyricLifecycle.reset();}
  if(!preview&&route!=previousRoute){note(std::string("Lyric route: ")+(route==3?"cinematic":route==4?"world-follow":route==2?"entity":route==1?"wall":"world"));if(previousRoute==0)worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);if(route!=2){entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();}previousRoute=route;}
  if(cfg.enabled&&cfg.worldLyrics&&build::diagnostics&&cfg.debugOverlay&&!preview&&!wallMode){auto status=image(dev,cameraValid?std::string("GAME CAMERA: ACTIVE"):std::string("GAME CAMERA: ")+source_camera::status()+" - screen fallback");draw(dev,status,16,cfg.demo?64.f:16.f,std::min(.65f,desc.Width*.9f/std::max(status.width,1)),.8f,cameraValid?0x99ffbb:0xffcc88);}
- if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();if(!native_world::testing()||native_world::mode.load()==4){prepareFollowWorldSample(dev,gameFrame);if(native_world::mode.load()==4&&followWorld.ready)publishNativeFollowLayout();}}
+ if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();if(!native_world::testing()||native_world::mode.load()==4){prepareFollowWorldSample(dev,gameFrame);if(native_world::mode.load()>=4&&followWorld.ready)publishNativeFollowLayout();}}
  else if(!cfg.enabled&&!preview&&!followPositionPreview.load()){}
  else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid,pose,float(desc.Width),float(desc.Height));}
  else if(cinematicRoute){
@@ -964,7 +964,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  }
  else if(followRoute&&native_world::testing()){
   worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();
-  if(native_world::mode.load()==4){
+  if(native_world::mode.load()>=4){
    if(display.lyrics&&at>=0)prepareFollowWorld(dev,gameFrame,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
    else prepareFollowWorldSample(dev,gameFrame);
    if(followWorld.ready)publishNativeFollowLayout();
@@ -1001,7 +1001,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  }
  if(!preview&&!cinematicRoute&&!followRoute&&display.lyrics){if(!worldDrawn&&!worldPeakEntries.empty()){worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);peakFrame(dev,*state,-1,lyricPosition(position,cfg.demo?0:cfg.offset),lastWorldMode,gameFrame,pose,float(desc.Width),float(desc.Height),nullptr,1,true);}if(route!=1&&!wallTextState.texts.empty())drawWallExperiment(dev,gameFrame,float(desc.Width),float(desc.Height),*state,display,at,true);}
  if(native_world::testing()){
-  if(native_world::mode.load()==4&&!followRoute&&gameFrame.active){
+  if(native_world::mode.load()>=4&&!followRoute&&gameFrame.active){
    prepareFollowWorldSample(dev,gameFrame);
    if(followWorld.ready)publishNativeFollowLayout();
   }
@@ -1011,7 +1011,9 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
    " matrix="+std::to_string(native_world::stats.nativeMatrix.load())+
    " submit="+std::to_string(native_world::stats.submitted.load())+
    " glyphs="+std::to_string(native_world::stats.glyphQuads.load())+
-   " errors="+std::to_string(native_world::stats.materialMiss.load()));
+   " errors="+std::to_string(native_world::stats.materialMiss.load())+
+   " text="+std::to_string(native_text::texturedQuads.load())+
+   " tex_err="+std::to_string(native_text::failures.load()));
   if(im.texture)draw(dev,im,16,16,std::min(.75f,desc.Width*.92f/std::max(im.width,1)),1.f,0xff80ff50u);
 }
 if(showNotice&&!nativeHud.isOpen()){auto im=image(dev,notice->text);float scale=std::min(.65f,desc.Width*.8f/std::max(im.width,1));draw(dev,im,(desc.Width-im.width*scale)*.5f,desc.Height*.88f,scale,1,0x99ffcc);}
@@ -1917,7 +1919,7 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.0 ABCD active");
- note("Build flavor: v1.2.0 NATIVE WORLD N4B CPU glyph atlas bridge, native geometry probe");
+ note("Build flavor: v1.2.0 NATIVE WORLD N4C SOURCE native textured world lyrics");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
