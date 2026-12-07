@@ -29,6 +29,15 @@ inline int registerOf(const uint32_t* code,size_t words){
 }
 inline Matrix4 transpose(const Matrix4& m){Matrix4 out{};for(int r=0;r<4;++r)for(int c=0;c<4;++c)out[r*4+c]=m[c*4+r];return out;}
 inline bool same(const Matrix4& a,const Matrix4& b){for(size_t i=0;i<a.size();++i)if(!std::isfinite(a[i])||!std::isfinite(b[i])||std::abs(a[i]-b[i])>1e-5f*std::max({1.f,std::abs(a[i]),std::abs(b[i])}))return false;return true;}
+// The verified scene matrix uses register rows. Confirm camera origin/direction
+// by the perspective W row; do not accept a weapon-only or unrelated view.
+inline bool sceneCompatible(const Matrix4& scene,const Matrix4& source,const CameraPose& pose){
+ for(float v:scene)if(!std::isfinite(v))return false;
+ auto n=Vec3{scene[12],scene[13],scene[14]};auto s=Vec3{source[12],source[13],source[14]};
+ if(length(n)<.9f||length(n)>1.1f||length(n-s)>.005f||std::abs(scene[15]-source[15])>2.f)return false;
+ for(float dist:{100.f,250.f,500.f}){Vec3 ndc{};if(!transform(scene,pose.eye+pose.forward*dist,ndc,true)||ndc.z<=0||ndc.z>=1||std::abs(ndc.x)>.04f||std::abs(ndc.y)>.04f)return false;}
+ return true;
+}
 struct Delta {float xy=0,z=0;unsigned valid=0;};
 inline Delta compare(const Matrix4& a,const Matrix4& b,const CameraPose& p){
  Delta d;for(float dist:{100.f,250.f,500.f})for(float side:{-.25f,0.f,.25f}){

@@ -18,10 +18,10 @@ struct Heading {
   }
   epoch=frame.epoch;tick=now;return ready;
  }
- wall::Panel panel(int layout,int slot,float distance,float tilt,float height=12)const{
+ wall::Panel panel(int layout,int slot,float distance,float tilt,float height=12,float lateral=0,float spacing=.37f)const{
   float side=layout==0?0:(slot%2?1.f:-1.f);
   auto forward=Vec3{std::cos(yaw),std::sin(yaw),0},right=Vec3{forward.y,-forward.x,0};
-  auto center=eye+forward*distance+right*(side*distance*.37f)+Vec3{0,0,height};
+  auto center=eye+forward*distance+right*(lateral+side*distance*spacing)+Vec3{0,0,height};
   // Right edge of left panel is farther; left edge of right panel is farther.
   float angle=layout==2?-side*tilt*.01745329252f:0;
   auto axis=right*std::cos(angle)+forward*std::sin(angle);

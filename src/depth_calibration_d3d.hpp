@@ -15,7 +15,7 @@ struct Shader {
 };
 inline thread_local std::array<Pair,8> pairs{};
 inline thread_local std::array<Shader,32> shaders{};
-inline thread_local bool sampling=false,matched=false,ambiguous=false;
+inline thread_local bool sampling=false,matched=false,ambiguous=false,verbose=false;
 inline thread_local unsigned calls=0,named=0,eligible=0,overflow=0;
 inline thread_local Matrix4 observed{};
 inline thread_local int observedReg=-1;
@@ -23,8 +23,9 @@ inline thread_local uintptr_t rtIdentity=0,dsIdentity=0;
 inline thread_local unsigned sameDraws=0;
 inline thread_local std::string report;
 inline IUnknown* identity(IUnknown* p){IUnknown* out=nullptr;if(p)p->QueryInterface(IID_IUnknown,reinterpret_cast<void**>(&out));return out;}
-inline void clear(){for(auto& p:pairs)p.reset();for(auto& s:shaders)s.reset();sampling=false;}
-inline void begin(bool enabled){clear();sampling=enabled;matched=ambiguous=false;calls=named=eligible=overflow=sameDraws=0;observedReg=-1;rtIdentity=dsIdentity=0;report.clear();}
+inline void clearPairs(){for(auto& p:pairs)p.reset();sampling=false;}
+inline void clear(){clearPairs();for(auto& s:shaders)s.reset();}
+inline void begin(bool enabled,bool detail=false){clearPairs();sampling=enabled;verbose=detail;matched=ambiguous=false;calls=named=eligible=overflow=sameDraws=0;observedReg=-1;rtIdentity=dsIdentity=0;report.clear();}
 inline int shaderRegister(IDirect3DVertexShader9* vs){
  for(const auto& s:shaders)if(s.shader==vs)return s.reg;
  int reg=-1;UINT bytes=0;
@@ -37,7 +38,7 @@ inline int shaderRegister(IDirect3DVertexShader9* vs){
 // Invoked for actual successful indexed draws only, at the diagnostic cadence.
 // Capture actual state, not Set* history, to include state-block changes.
 inline void observe(IDirect3DDevice9* dev,unsigned width,unsigned height){
- if(!sampling||calls>=1024)return;++calls;
+ if(!sampling||calls>=2048)return;++calls;
  DWORD write=0,z=0;D3DVIEWPORT9 v{};
  if(FAILED(dev->GetViewport(&v))||v.X||v.Y||v.Width!=width||v.Height!=height||v.MinZ!=0||v.MaxZ!=1||
  FAILED(dev->GetRenderState(D3DRS_ZWRITEENABLE,&write))||!write||FAILED(dev->GetRenderState(D3DRS_ZENABLE,&z))||z!=D3DZB_TRUE)return;
@@ -66,7 +67,7 @@ inline void boundary(IDirect3DSurface9* rt,IDirect3DSurface9* ds){
  if(x)x->Release();if(y)y->Release();
 }
 inline std::string describe(const GameCameraFrame& frame,const CameraPose& pose){
- if(!sampling)return {};
+ if(!sampling||!verbose)return {};
  std::string s="DepthCal sample calls="+std::to_string(calls)+" eligible="+std::to_string(eligible)+" named="+std::to_string(named)+" samePair="+std::to_string(sameDraws)+" conflict="+std::to_string(ambiguous)+" overflow="+std::to_string(overflow)+" rt="+std::to_string(rtIdentity)+" ds="+std::to_string(dsIdentity);
  if(matched){
   auto a=compare(frame.worldToClip,observed,pose),b=compare(frame.worldToClip,transpose(observed),pose);
