@@ -5,6 +5,7 @@
 #include "present_broker/runtime.hpp"
 #include "plugin_lifetime.hpp"
 #include "world_follow_motion.hpp"
+#include "depth_calibration_d3d.hpp"
 namespace dango::world_follow {
 template<class T> struct Ref {T* p=nullptr;~Ref(){if(p)p->Release();}Ref()=default;Ref(const Ref&)=delete;Ref& operator=(const Ref&)=delete;};
 enum class Result {Unavailable,Handled,RestoreFailed};
@@ -13,6 +14,8 @@ inline std::atomic<IDirect3DDevice9*> armed{nullptr};
 inline std::atomic<DWORD> renderThread{0};
 inline std::atomic<bool> fault{false};
 inline thread_local IDirect3DDevice9* installed=nullptr;
+inline thread_local IDirect3DDevice9* diagnosticInstalled=nullptr;
+inline thread_local bool calibrationActive=false;
 inline thread_local IDirect3DStateBlock9* block=nullptr;
 inline thread_local IDirect3DDevice9* blockOwner=nullptr;
 inline thread_local unsigned width=0,height=0;
@@ -20,7 +23,7 @@ inline thread_local bool attempted=false,handled=false,busy=false,occlusion=true
 inline thread_local uint64_t frames=0,hits=0,success=0;
 inline Draw draw=nullptr;
 inline void disarm(){armed.store(nullptr,std::memory_order_release);}
-inline void release(){disarm();if(block)block->Release();block=nullptr;blockOwner=nullptr;attempted=handled=false;}
+inline void release(){disarm();depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;attempted=handled=false;}
 inline bool hdr(D3DFORMAT f){return f==D3DFMT_A16B16G16R16F||f==D3DFMT_A32B32G32R32F||f==D3DFMT_A2R10G10B10||f==D3DFMT_A2B10G10R10;}
 inline bool setup(IDirect3DDevice9* d){
  bool ok=true;auto c=[&](HRESULT hr){if(FAILED(hr))ok=false;};
@@ -37,7 +40,7 @@ inline void candidate(IDirect3DDevice9* d,const D3DVIEWPORT9& next){
  if(FAILED(d->GetRenderTarget(0,&rt.p))||!rt.p||FAILED(rt.p->GetDesc(&a))||!hdr(a.Format)||a.Width!=width||a.Height!=height||
  FAILED(d->GetDepthStencilSurface(&ds.p))||!ds.p||FAILED(ds.p->GetDesc(&b))||a.Width!=b.Width||a.Height!=b.Height||a.MultiSampleType!=b.MultiSampleType||a.MultiSampleQuality!=b.MultiSampleQuality||FAILED(d->GetDeviceCaps(&caps)))return;
  for(unsigned i=1;i<std::min<unsigned>(caps.NumSimultaneousRTs,4);++i){Ref<IDirect3DSurface9> extra;auto hr=d->GetRenderTarget(i,&extra.p);if(extra.p||(FAILED(hr)&&hr!=D3DERR_NOTFOUND))return;}
- attempted=true;++hits;
+ attempted=true;++hits;depth_calibration::boundary(rt.p,ds.p);
  Ref<IDirect3DVertexBuffer9> stream;UINT offset=0,stride=0;
  if(!block||FAILED(block->Capture())||FAILED(d->GetStreamSource(0,&stream.p,&offset,&stride)))return;
  Result result=Result::Unavailable;
@@ -53,7 +56,13 @@ inline HRESULT WINAPI viewport(IDirect3DDevice9* d,const D3DVIEWPORT9* next){
  }
  return native(d,next);
 }
-inline bool arm(IDirect3DDevice9* d,Draw fn,bool z){
+inline HRESULT WINAPI indexed(IDirect3DDevice9* d,D3DPRIMITIVETYPE type,INT base,UINT min,UINT vertices,UINT start,UINT count){
+ auto native=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9*,D3DPRIMITIVETYPE,INT,UINT,UINT,UINT,UINT)>(l4npresent::original(d,82));if(!native)return E_FAIL;
+ auto hr=native(d,type,base,min,vertices,start,count);
+ if(SUCCEEDED(hr)&&armed.load(std::memory_order_acquire)==d&&renderThread.load()==GetCurrentThreadId()&&!attempted&&!busy&&depth_calibration::sampling){lifetime::Guard lease;if(lease){try{depth_calibration::observe(d,width,height);}catch(...){}}}
+ return hr;
+}
+inline bool arm(IDirect3DDevice9* d,Draw fn,bool z,bool calibration=false){
  disarm();attempted=handled=false;if(!d||fault.load())return false;
  if(installed!=d){if(!l4npresent::patch(l4npresent::runtime(),d,47,reinterpret_cast<void*>(&viewport)))return false;installed=d;}
  if(blockOwner!=d){release();blockOwner=d;}
@@ -61,6 +70,9 @@ inline bool arm(IDirect3DDevice9* d,Draw fn,bool z){
  Ref<IDirect3DSurface9> back;D3DSURFACE_DESC desc{};
  if(FAILED(d->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back.p))||!back.p||FAILED(back.p->GetDesc(&desc)))return false;
  width=desc.Width;height=desc.Height;draw=fn;occlusion=z;++frames;
+ bool first=calibration&&!calibrationActive;calibrationActive=calibration;
+ if(calibration&&diagnosticInstalled!=d&&l4npresent::patch(l4npresent::runtime(),d,82,reinterpret_cast<void*>(&indexed)))diagnosticInstalled=d;
+ depth_calibration::begin(calibration&&diagnosticInstalled==d&&(first||frames%120==0));
  renderThread.store(GetCurrentThreadId());armed.store(d,std::memory_order_release);return true;
 }
 }
