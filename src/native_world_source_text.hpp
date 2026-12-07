@@ -120,7 +120,8 @@ inline std::string profileIssue(uintptr_t client,uintptr_t material,void* materi
                        {createMaterialSlot,createMaterialFn,"CreateMaterial"},
                        {contextSlot,contextFn,"GetRenderContext"}};
  for(const auto& method:methods){
-  auto actual=table[method.index],expected=material+method.rva;
+  const void* actual=table[method.index];
+  const uintptr_t expected=material+method.rva;
   if(uintptr_t(actual)!=expected){
    std::string owner=targetOwner(actual);
    return std::string("CMaterialSystem::")+method.name+" vtable slot "+
