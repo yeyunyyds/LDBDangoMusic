@@ -562,7 +562,7 @@ void worldFollowSummary(int level,const char* reason) noexcept {
  }catch(...){}
 }
 void worldFollowLogStop() noexcept {if(worldFollowLogActive){worldFollowSummary(plugin_log::Info,"inactive");worldFollowLogActive=false;}worldFollowCalibrated=worldFollowEverCalibrated=false;}
-void worldFollowReset(){worldFollowLogStop();world_follow::release();followWorld.releaseStorage();std::vector<Vertex>().swap(followWorldVertices);worldFollowMissingSince=0;worldFollowFallbackLogged=false;
+void worldFollowReset(){worldFollowLogStop();world_follow::release();followWorld.releaseStorage();std::vector<Vertex>().swap(followWorldVertices);worldFollowMissingSince=0;worldFollowFallbackLogged=false;}
 void prepareFollowWorldSample(IDirect3DDevice9* dev,const GameCameraFrame& camera){
  auto& w=followWorld;w.clearPlan();if(!camera.active)return;
  if(w.epoch!=camera.epoch){w.reset();w.epoch=camera.epoch;}
