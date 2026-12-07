@@ -923,7 +923,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  }
  else if(followRoute){
   worldDrawn=true;
-  if(world_follow::fallback(world_follow::handled,cfg.worldFollowFallback&&!worldDepthCalibration)){
+  if(world_follow::fallback(world_follow::handled,cfg.worldFollowFallback&&!worldDepthCalibration.load())){
    if(display.metadata)drawSongInfo(dev,*state,gameFrame,false,pose,float(desc.Width),float(desc.Height));
    if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),false,gameFrame,pose,float(desc.Width),float(desc.Height));
   }else if(!worldPeakEntries.empty()){worldPeakEntries.clear();worldLyricLifecycle.reset();}
@@ -1002,6 +1002,7 @@ HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
  world_follow::disarm();
  if(!depth_calibration::report.empty())note(depth_calibration::report);else if(depth_calibration::verbose)note("DepthCal sample missed or rejected scene matrix; samePair="+std::to_string(depth_calibration::sameDraws)+" conflict="+std::to_string(depth_calibration::ambiguous));
  depth_calibration::begin(false);
+ if(!std::atomic_load(&settings)->worldFollow)worldDepthCalibration=0;
  bool f7=(GetAsyncKeyState(VK_F7)&0x8000)!=0;
  if(f7&&!worldDepthF7Held&&!worldFollowPreview.load()&&std::atomic_load(&settings)->worldFollow){worldDepthCalibration=depth_calibration::next(worldDepthCalibration.load());followWorld.heading.reset();note("DepthCal mode="+std::to_string(worldDepthCalibration.load())+(worldDepthCalibration.load()?" distance="+std::to_string(int(depth_calibration::distance(worldDepthCalibration.load()))):" normal"));}
  worldDepthF7Held=f7;followWorld.clearPlan();worldFrameDevice=frame->device;

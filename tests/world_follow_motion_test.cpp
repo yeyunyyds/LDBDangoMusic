@@ -6,12 +6,14 @@ int main(){
  using namespace world_follow;
  auto defaults=decodeConfig(nlohmann::json::object());assert(!defaults.worldFollow&&defaults.worldFollowOcclusion&&defaults.worldFollowFallback&&defaults.worldFollowLayout==1&&defaults.worldFollowMs==350);
  defaults.worldFollow=true;defaults.worldFollowLayout=2;defaults.worldFollowDistance=350;defaults.worldFollowMs=650;defaults.worldFollowTilt=25;defaults.worldFollowOcclusion=false;defaults.worldFollowFallback=false;
- auto restored=decodeConfig(encodeConfig(defaults));assert(restored.worldFollow&&restored.worldFollowLayout==2&&restored.worldFollowDistance==350&&restored.worldFollowMs==650&&restored.worldFollowTilt==25&&!restored.worldFollowOcclusion&&!restored.worldFollowFallback);
+ defaults.worldFollowHeight=-22;defaults.worldFollowX=16;defaults.worldFollowSpacing=.45f;defaults.worldFollowSize=1.25f;
+ auto restored=decodeConfig(encodeConfig(defaults));assert(restored.worldFollowHeight==-22&&restored.worldFollowX==16&&restored.worldFollowSpacing==.45f&&restored.worldFollowSize==1.25f);assert(restored.worldFollow&&restored.worldFollowLayout==2&&restored.worldFollowDistance==350&&restored.worldFollowMs==650&&restored.worldFollowTilt==25&&!restored.worldFollowOcclusion&&!restored.worldFollowFallback);
  assert(boundary(0,1,0,.1f)&&!boundary(0,.1f,0,1)&&!boundary(0,1,0,1));
  assert(!fallback(true,true)&&fallback(false,true)&&!fallback(false,false));
  Heading h;GameCameraFrame f;f.epoch=1;CameraPose p{};p.forward={1,0,0};
  assert(h.update(f,p,100,350));auto a=h.panel(1,0,250,12),b=h.panel(1,1,250,12);
  assert(a.center.y>0&&b.center.y<0&&a.normal.x<-.9f);
+ auto low=h.panel(0,0,250,0,-12,20);assert(std::abs(low.center.z+12)<.001f&&std::abs(low.center.y+20)<.001f);
  p.forward={.5f,0,.866f};assert(h.update(f,p,150,350));assert(length(h.panel(1,0,250,12).center-a.center)<.001f);
  p.forward={0,1,0};assert(h.update(f,p,200,350));assert(h.yaw>0&&h.yaw<1.57f);
  auto left=h.panel(2,0,250,12);assert(wall::dot(left.right,{std::cos(h.yaw),std::sin(h.yaw),0})>0);

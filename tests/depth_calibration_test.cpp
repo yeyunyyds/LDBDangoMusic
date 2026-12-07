@@ -11,4 +11,9 @@ int main(){
  assert(registerOf(code,32)==8);assert(registerOf(code,5)==-1);
  w16(36,3);assert(registerOf(code,32)==-1);w16(36,4);b[48]='x';assert(registerOf(code,32)==-1);
  Matrix4 m{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};assert(same(m,transpose(transpose(m))));assert(!same(m,transpose(m)));
+ CameraPose pose{};pose.forward={1,0,0};pose.right={0,-1,0};pose.up={0,0,1};
+ Matrix4 scene{0,-.74f,0,0,0,0,1.18f,0,1.00001f,0,0,-7,1,0,0,0};
+ Matrix4 weapon{0,-1.08f,0,0,0,0,1.72f,0,1.00001f,0,0,-1,1,0,0,0};
+ assert(sceneCompatible(scene,weapon,pose));auto delta=compare(weapon,scene,pose);assert(delta.valid==9&&delta.z>.05f&&delta.xy>.05f);
+ auto wrong=scene;wrong[15]=20;assert(!sceneCompatible(wrong,weapon,pose));wrong=scene;wrong[3]=100;assert(!sceneCompatible(wrong,weapon,pose));
 }

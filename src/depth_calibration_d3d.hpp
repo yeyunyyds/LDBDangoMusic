@@ -14,7 +14,7 @@ struct Shader {
  void reset(){if(shader)shader->Release();*this={};}
 };
 inline thread_local std::array<Pair,8> pairs{};
-inline thread_local std::array<Shader,32> shaders{};
+inline thread_local std::array<Shader,128> shaders{};
 inline thread_local bool sampling=false,matched=false,ambiguous=false,verbose=false;
 inline thread_local unsigned calls=0,named=0,eligible=0,overflow=0;
 inline thread_local Matrix4 observed{};
@@ -28,6 +28,7 @@ inline void clear(){clearPairs();for(auto& s:shaders)s.reset();}
 inline void begin(bool enabled,bool detail=false){clearPairs();sampling=enabled;verbose=detail;matched=ambiguous=false;calls=named=eligible=overflow=sameDraws=0;observedReg=-1;rtIdentity=dsIdentity=0;report.clear();}
 inline int shaderRegister(IDirect3DVertexShader9* vs){
  for(const auto& s:shaders)if(s.shader==vs)return s.reg;
+ bool room=false;for(const auto& s:shaders)if(!s.shader){room=true;break;}if(!room)return -1;
  int reg=-1;UINT bytes=0;
  if(SUCCEEDED(vs->GetFunction(nullptr,&bytes))&&bytes>=12&&bytes<=65536&&bytes%4==0){
   std::vector<uint32_t> data(bytes/4);if(SUCCEEDED(vs->GetFunction(data.data(),&bytes)))reg=registerOf(data.data(),bytes/4);
