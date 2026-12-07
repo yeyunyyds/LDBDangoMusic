@@ -126,3 +126,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/wor
 # Native world stage geometry/primary-view policy (portable)
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/native_world_policy_test.cpp -o build/native_world_policy_test
 ./build/native_world_policy_test
+
+# N4-A source-space glyph quad geometry and bounded transfer policy
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/native_world_geometry_test.cpp -o build/native_world_geometry_test
+./build/native_world_geometry_test
