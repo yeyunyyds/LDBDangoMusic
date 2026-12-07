@@ -75,28 +75,59 @@ inline bool writable(const void* ptr,size_t bytes){
  if(!(info.Protect&(PAGE_READWRITE|PAGE_EXECUTE_READWRITE|PAGE_WRITECOPY|PAGE_EXECUTE_WRITECOPY)))return false;
  return uintptr_t(ptr)+bytes<=uintptr_t(info.BaseAddress)+info.RegionSize;
 }
-inline bool profile(uintptr_t client,uintptr_t material,void* materialObject){
- // Signatures obtained from the uploaded client(6).dll/materialsystem.dll,
- // not from an assumed generic Source SDK build.
+inline std::string profileIssue(uintptr_t client,uintptr_t material,void* materialObject){
+ // Report the first *exact* failing contract; do not bypass any check.
+ // Disk SHA256-confirmed client(6).dll/materialsystem.dll pass all these
+ // signatures and slots. An in-game mismatch needs live classification.
+ if(!client||!material)return "PE base missing (client/materialsystem)";
  static constexpr unsigned char alloc[]={0x55,0x8b,0xec,0xff,0x15};
  static constexpr unsigned char ctor[]={0x55,0x8b,0xec,0x8a,0x55,0x10};
  static constexpr unsigned char str[]={0x55,0x8b,0xec,0x8b,0x45,0x08,0x56};
  static constexpr unsigned char integer[]={0x55,0x8b,0xec,0x8b,0x45,0x08,0x6a,0x01};
  static constexpr unsigned char tex[]={0x55,0x8b,0xec,0x8b,0x55,0x1c};
  static constexpr unsigned char mat[]={0x55,0x8b,0xec,0x8b,0x45,0x0c};
- if(!signature(reinterpret_cast<void*>(client+keyNew),alloc,sizeof(alloc))||
-    !signature(reinterpret_cast<void*>(client+keyCtor),ctor,sizeof(ctor))||
-    !signature(reinterpret_cast<void*>(client+keyString),str,sizeof(str))||
-    !signature(reinterpret_cast<void*>(client+keyInt),integer,sizeof(integer))||
-    !signature(reinterpret_cast<void*>(material+createTextureFn),tex,sizeof(tex))||
-    !signature(reinterpret_cast<void*>(material+createMaterialFn),mat,sizeof(mat)))return false;
- if(!readable(materialObject,sizeof(void*)))return false;
+ struct Pattern{const char* name;uintptr_t base;uintptr_t rva;const unsigned char* bytes;size_t size;};
+ const Pattern checks[]={
+  {"KeyValues allocator",client,keyNew,alloc,sizeof(alloc)},
+  {"KeyValues constructor",client,keyCtor,ctor,sizeof(ctor)},
+  {"KeyValues SetString",client,keyString,str,sizeof(str)},
+  {"KeyValues SetInt",client,keyInt,integer,sizeof(integer)},
+  {"Source CreateProceduralTexture",material,createTextureFn,tex,sizeof(tex)},
+  {"Source CreateMaterial",material,createMaterialFn,mat,sizeof(mat)}
+ };
+ for(const auto& check:checks){
+  const void* address=reinterpret_cast<const void*>(check.base+check.rva);
+  if(!readable(address,check.size))return std::string(check.name)+" entry unreadable";
+  if(std::memcmp(address,check.bytes,check.size)!=0){
+   // Log opcode bytes, never raw ASLR addresses.
+   const auto* data=static_cast<const unsigned char*>(address);
+   char observed[96]{},expected[96]{};
+   size_t pos=0,other=0;
+   for(size_t k=0;k<check.size;++k){
+    pos+=size_t(std::snprintf(observed+pos,sizeof(observed)-pos,"%02x",data[k]));
+    other+=size_t(std::snprintf(expected+other,sizeof(expected)-other,"%02x",check.bytes[k]));
+   }
+   return std::string(check.name)+" entry modified: expected="+expected+" observed="+observed+
+    " (possible runtime detour; native calls refused)";
+  }
+ }
+ if(!readable(materialObject,sizeof(void*)))return "CMaterialSystem object missing/unreadable";
  auto table=*reinterpret_cast<void***>(materialObject);
- return uintptr_t(table)==material+materialTable&&
-    readable(table,(contextSlot+1)*sizeof(void*))&&
-    uintptr_t(table[createTextureSlot])==material+createTextureFn&&
-    uintptr_t(table[createMaterialSlot])==material+createMaterialFn&&
-    uintptr_t(table[contextSlot])==material+contextFn;
+ if(!readable(table,(contextSlot+1)*sizeof(void*)))return "CMaterialSystem vtable unreadable";
+ if(uintptr_t(table)!=material+materialTable)return "CMaterialSystem vtable differs from uploaded DLL";
+ struct Slot{unsigned index;uintptr_t rva;const char* name;};
+ const Slot methods[]={{createTextureSlot,createTextureFn,"CreateProceduralTexture"},
+                       {createMaterialSlot,createMaterialFn,"CreateMaterial"},
+                       {contextSlot,contextFn,"GetRenderContext"}};
+ for(const auto& method:methods){
+  auto actual=table[method.index],expected=material+method.rva;
+  if(uintptr_t(actual)!=expected){
+   std::string owner=targetOwner(actual);
+   return std::string("CMaterialSystem::")+method.name+" vtable slot "+
+    std::to_string(method.index)+" differs; owner="+owner+" (native calls refused)";
+  }
+ }
+ return {};
 }
 struct Regenerator {
  virtual void RegenerateTextureBits(void*,void* vtf,void*){
@@ -135,7 +166,8 @@ inline uintptr_t clientBase=0,materialBase=0;inline void* materialSystem=nullptr
 inline bool initialize(uintptr_t client,uintptr_t material,void* nativeMaterial){
  if(refused||fatalRefusal.load())return false;
  if(validated)return client==clientBase&&material==materialBase&&nativeMaterial==materialSystem;
- if(!profile(client,material,nativeMaterial)){refused=true;fail(1,"source create-material/texture or KeyValues ABI fingerprint mismatch");return false;}
+ const auto issue=profileIssue(client,material,nativeMaterial);
+ if(!issue.empty()){refused=true;fail(1,issue.c_str());return false;}
  validated=true;clientBase=client;materialBase=material;materialSystem=nativeMaterial;
  log("NativeText N4-C: verified Source KeyValues, CreateMaterial, CreateProceduralTexture and render contexts");
  return true;

@@ -1,4 +1,4 @@
-name: Native World Renderer N4-C
+name: Native World Renderer N4-C.1 diagnostic
 on:
   push:
     branches: [experiment/v1.2.1-native-world]
