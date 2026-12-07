@@ -114,5 +114,5 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/sou
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/native_query_policy_test.cpp -o build/native_query_policy_test
 ./build/native_query_policy_test
 
-g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/depth_probe_policy_test.cpp -o build/depth_probe_policy_test
-./build/depth_probe_policy_test
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/world_follow_motion_test.cpp -o build/world_follow_motion_test
+./build/world_follow_motion_test

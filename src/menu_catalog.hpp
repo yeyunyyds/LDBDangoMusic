@@ -49,7 +49,8 @@ inline std::optional<Document> page(uintptr_t id,const Config& c,const State& st
  case 5115:return Document{u8"距离字号平滑",{{value(u8"平滑缩放",on(c.visual.smoothScale)),1760},field(c,Field::ScaleSmoothMs)}};
  case 5116:return Document{u8"停留与退场",{field(c,Field::Linger),field(c,Field::Fade),{value(u8"退场外观",visual::exitName(c.visual.exit)),5140}}};
  case 5140:{Document d{u8"退场外观（全局）",{}};for(int i=0;i<5;++i)d.rows.push_back({std::string(c.visual.exit==i?u8"当前 · ":"")+visual::exitName(i),1740u+unsigned(i)});return d;}
- case 5200:return Document{u8"位置与场景",{{value(u8"显示空间",c.worldLyrics?u8"世界":u8"屏幕"),7},{u8"歌词位置与数量（固定预览）",5201},{u8"歌名与作者位置（固定预览）",5202},{u8"位置复用与回归",36},{u8"场景挂画",5230}}};
+ case 5200:return Document{u8"位置与场景",{{value(u8"显示空间",c.worldLyrics?u8"世界":u8"屏幕"),7},{u8"歌词位置与数量（固定预览）",5201},{u8"歌名与作者位置（固定预览）",5202},{u8"位置复用与回归",36},{u8"场景挂画",5230},{u8"世界跟随歌词",5240}}};
+ case 5240:return Document{u8"世界跟随歌词",{{value(u8"启用",on(c.worldFollow)),5241},{value(u8"空间布局",c.worldFollowLayout==0?u8"居中":c.worldFollowLayout==1?u8"左右交替":u8"内倾环绕"),5242},{value(u8"真实遮挡",on(c.worldFollowOcclusion)),5243},{value(u8"屏幕回退",on(c.worldFollowFallback)),5244},{value(u8"距离",std::to_string(int(c.worldFollowDistance))),5245},{value(u8"跟随时间",std::to_string(c.worldFollowMs)+"ms"),5246},{value(u8"倾斜角度",std::to_string(int(c.worldFollowTilt))),5247}}};
  case 5201:{Document d{u8"歌词位置与数量 · 固定预览",{{value(u8"歌词位置数量",std::to_string(c.layout.lyricCount)),2003},{u8"统一调整全部歌词",5203}}};for(int i=0;i<c.layout.lyricCount;++i)d.rows.push_back({u8"歌词位置 "+std::to_string(i+1),2102u+unsigned(i)});d.rows.push_back({u8"重置歌词布局",2005});d.pinned=2;return d;}
  case 5202:return Document{u8"歌名与作者位置 · 固定预览",{{u8"歌名位置",2100},{u8"作者位置",2101},{u8"重置歌名与作者布局",6912}}};
  case 5203:return Document{u8"统一调整全部歌词 · 固定预览",{{u8"左右位置",3200},{u8"高低位置",3201},{u8"距离",3202},{u8"组件大小",3203},{u8"重置歌词布局",2005}}};
