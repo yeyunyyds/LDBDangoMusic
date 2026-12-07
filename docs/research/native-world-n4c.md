@@ -6,7 +6,7 @@ This build adds F7 mode 5 (after 64/250/NOZ/lyric rectangles), a native Source-o
 
 IVTFTexture::Width[13], Height[14], Format[19], ImageData[36] are derived from the provided Source header and checked for shape and writable storage before copying. Both Source material globals and KeyValues function entry points must match the uploaded client/materialsystem binaries before any texture/material creation. Unknown build or mesh descriptor changes refuse the native render path and draw N4-A diagnostic rectangles. This minimizes unverified calls, but x86 CI alone cannot prove runtime ABI correctness or pixel visibility.
 
-The queued render context is recognized; texture uploads are conservatively deferred in queue mode. Existing resident pages may use queued CMatQueuedMesh Lock/Unlock/Draw with Source-owned buffers. New pages in queued mode fall back to old N4-A coloured diagnostic geometry until a safe direct-context upload can occur; queued visibility remains an explicit separate test.
+The queued render context is recognized, but F7 textured mode currently refuses source texture creation and rendering in queued mode and preserves N4-A colored geometry. Existing resident pages could be rendered through CMatQueuedMesh in a future verified variant; queue ownership, deferred texture download and shutdown lifetimes are not yet proven.
 
 No A2V deletion, no default-on native lyrics, no production release. The N4-C experimental mode requires fifth F7 press. On success, text_quads, text_batches, text_pages, text_uploads and text_regen advance; text_fails should remain zero and no fallback rectangles should be drawn. With testing off, existing world lyrics behave as before.
 

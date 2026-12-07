@@ -21,6 +21,7 @@ inline constexpr uintptr_t contextDirectTable=0x9eb6c,contextQueueTable=0x9bf9c;
 inline constexpr uintptr_t bindDirectFn=0x2c140,bindQueueFn=0x27500;
 inline constexpr uintptr_t meshDirectFn=0x2afc0,meshQueueFn=0x23f20;
 inline constexpr uintptr_t releaseContextFn=0x150e0;
+inline constexpr uintptr_t beginDirectFn=0x2ae60,endDirectFn=0x29300,beginQueueFn=0x275f0,endQueueFn=0x27660;
 inline constexpr unsigned createTextureSlot=79,createMaterialSlot=70,contextSlot=96;
 inline constexpr unsigned bindSlot=9,getMeshSlot=58,setPrimitiveSlot=11,lockMeshSlot=18,unlockMeshSlot=21,drawMeshSlot=13;
 inline constexpr unsigned textureSetRegenSlot=12,textureDownloadSlot=13,textureMapWidthSlot=1,textureMapHeightSlot=2;
@@ -45,6 +46,7 @@ using CreateTex=void*(__thiscall*)(void*,const char*,const char*,int,int,int,int
 using CreateMat=void*(__thiscall*)(void*,const char*,void*);
 using Context=void*(__thiscall*)(void*);
 using ReleaseContext=int(__thiscall*)(void*);
+using RenderPhase=void(__thiscall*)(void*);
 using Bind=void(__thiscall*)(void*,void*,void*);
 using GetMesh=void*(__thiscall*)(void*,bool,void*,void*,void*);
 using Prim=void(__thiscall*)(void*,int);
@@ -271,9 +273,19 @@ inline bool draw(const std::vector<TextQuad>& geometry,bool queued){
  auto vt=*reinterpret_cast<void***>(ctx);
  const bool good=readable(vt,(getMeshSlot+1)*sizeof(void*))&&
   uintptr_t(vt)==materialBase+(queued?contextQueueTable:contextDirectTable)&&
-  uintptr_t(vt[1])==materialBase+releaseContextFn;
- if(!good){fail(13,"Context changed while acquiring texture mesh");return false;}
- struct Ref{void* ctx;~Ref(){auto vt=*reinterpret_cast<void***>(ctx);reinterpret_cast<ReleaseContext>(vt[1])(ctx);}} scoped{ctx};
+  uintptr_t(vt[1])==materialBase+releaseContextFn&&
+  uintptr_t(vt[2])==materialBase+(queued?beginQueueFn:beginDirectFn)&&
+  uintptr_t(vt[3])==materialBase+(queued?endQueueFn:endDirectFn);
+ if(!good){
+  if(readable(vt,2*sizeof(void*))&&uintptr_t(vt[1])==materialBase+releaseContextFn)
+   reinterpret_cast<ReleaseContext>(vt[1])(ctx);
+  fail(13,"Context or BeginRender/EndRender ABI changed");
+  return false;
+ }
+ reinterpret_cast<RenderPhase>(vt[2])(ctx);
+ struct Ref{void* ctx;~Ref(){auto vt=*reinterpret_cast<void***>(ctx);
+  reinterpret_cast<RenderPhase>(vt[3])(ctx);
+  reinterpret_cast<ReleaseContext>(vt[1])(ctx);}} scoped{ctx};
  size_t begin=0;
  while(begin<geometry.size()){
   const unsigned page=geometry[begin].page;
