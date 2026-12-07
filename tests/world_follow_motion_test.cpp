@@ -1,8 +1,12 @@
 #include "world_follow_motion.hpp"
+#include "lyrics_settings.hpp"
 #include <cassert>
 using namespace dango;
 int main(){
  using namespace world_follow;
+ auto defaults=decodeConfig(nlohmann::json::object());assert(!defaults.worldFollow&&defaults.worldFollowOcclusion&&defaults.worldFollowFallback&&defaults.worldFollowLayout==1&&defaults.worldFollowMs==350);
+ defaults.worldFollow=true;defaults.worldFollowLayout=2;defaults.worldFollowDistance=350;defaults.worldFollowMs=650;defaults.worldFollowTilt=25;defaults.worldFollowOcclusion=false;defaults.worldFollowFallback=false;
+ auto restored=decodeConfig(encodeConfig(defaults));assert(restored.worldFollow&&restored.worldFollowLayout==2&&restored.worldFollowDistance==350&&restored.worldFollowMs==650&&restored.worldFollowTilt==25&&!restored.worldFollowOcclusion&&!restored.worldFollowFallback);
  assert(boundary(0,1,0,.1f)&&!boundary(0,.1f,0,1)&&!boundary(0,1,0,1));
  assert(!fallback(true,true)&&fallback(false,true)&&!fallback(false,false));
  Heading h;GameCameraFrame f;f.epoch=1;CameraPose p{};p.forward={1,0,0};
