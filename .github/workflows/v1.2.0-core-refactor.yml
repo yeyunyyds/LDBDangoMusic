@@ -1,4 +1,4 @@
-name: Native World Renderer N4-A
+name: Native World Renderer N4-B
 on:
   push:
     branches: [experiment/v1.2.1-native-world]
@@ -30,10 +30,10 @@ jobs:
         run: bash scripts/build-mingw.sh
       - name: Verify integrated ABCD binary identity
         run: |
-          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b; assert b'NATIVE WORLD N4A stage, layout transport and visual tests' in b"
+          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b; assert b'NATIVE WORLD N4B CPU glyph atlas bridge, native geometry probe' in b"
       - uses: actions/upload-artifact@v4
         with:
-          name: DangoMusic-NativeWorld-N4A-x86
+          name: DangoMusic-NativeWorld-N4B-x86
           path: build/L4D2DangoMusic.dll
           if-no-files-found: error
   native-fixtures:

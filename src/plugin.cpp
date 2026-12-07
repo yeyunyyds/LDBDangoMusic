@@ -246,7 +246,7 @@ void run() noexcept {
 }
 unsigned __stdcall musicWorkerMain(void*){run();return 0;}
 std::wstring wide(const std::string& s){int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),nullptr,0);if(n<=0)return L"";std::wstring w(n,0);MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),w.data(),n);return w;}
-struct Image {IDirect3DTexture9* texture=nullptr;int width=0,height=0;IDirect3DTexture9* halo=nullptr;float advance=0;glyphatlas::UV uv{},haloUv{};};
+struct Image {IDirect3DTexture9* texture=nullptr;int width=0,height=0;IDirect3DTexture9* halo=nullptr;float advance=0;glyphatlas::UV uv{},haloUv{};std::shared_ptr<const native_world::Mask> mask{},haloMask{};};
 struct CachedImage {Image image;uint64_t used=0;size_t bytes=0;};
 std::map<std::string,CachedImage> cache;
 uint64_t glyphUse=0,glyphCacheGeneration=0;size_t glyphBytes=0;
@@ -341,22 +341,24 @@ Image raster(IDirect3DDevice9* dev,const std::string& text){
   for(size_t i=0;i<pixels.size();++i){DWORD alpha=std::max({src[i]&255,(src[i]>>8)&255,(src[i]>>16)&255});pixels[i]=(alpha<<24)|0xffffff;}
   result.width=width;result.height=height;result.advance=float(size.cx);
   result.texture=uploadGlyph(dev,width,height,pixels,result.uv);
+  if(result.texture)result.mask=native_world::maskFromARGB(pixels,unsigned(width),unsigned(height));
   if(result.texture&&cfg.glow){
    std::vector<float> mask(pixels.size());for(size_t i=0;i<mask.size();++i)mask[i]=float(pixels[i]>>24)/255;
    auto blurred=peak::blur(mask,width,height,2+int(cfg.glowRadius*4));
    for(size_t i=0;i<pixels.size();++i)pixels[i]=(DWORD(std::clamp(blurred[i],0.f,1.f)*255)<<24)|0xffffff;
    result.halo=uploadGlyph(dev,width,height,pixels,result.haloUv);
+   if(result.halo)result.haloMask=native_world::maskFromARGB(pixels,unsigned(width),unsigned(height));
   }
  }else if(bmp)DeleteObject(bmp);
  return result;
 }
-Image image(IDirect3DDevice9* dev,const std::string& text){auto it=cache.find(text);if(it!=cache.end()){it->second.used=++glyphUse;return it->second.image;}auto im=raster(dev,text);if(im.texture){const size_t bytes=size_t(im.width)*im.height*4*(im.halo?2:1);cache.emplace(text,CachedImage{im,++glyphUse,bytes});glyphBytes+=bytes;}else checked(E_FAIL,7,"Create glyph texture (GDI/CreateTexture/LockRect)");return im;}
+Image image(IDirect3DDevice9* dev,const std::string& text){auto it=cache.find(text);if(it!=cache.end()){it->second.used=++glyphUse;return it->second.image;}auto im=raster(dev,text);if(im.texture){const size_t bytes=size_t(im.width)*im.height*4*(im.halo?2:1)+(im.mask?im.mask->bytes():0)+(im.haloMask?im.haloMask->bytes():0);cache.emplace(text,CachedImage{im,++glyphUse,bytes});glyphBytes+=bytes;}else checked(E_FAIL,7,"Create glyph texture (GDI/CreateTexture/LockRect)");return im;}
 struct Vertex{float x,y,z,rhw;DWORD color;float u,v;};
 void appendQuad(Vertex* out,const Vertex* v){constexpr unsigned order[]={0,1,2,2,1,3};for(unsigned i=0;i<6;++i)out[i]=v[order[i]];}
 void remapUV(Vertex* vertices,unsigned count,glyphatlas::UV uv){
  for(unsigned i=0;i<count;++i){auto& v=vertices[i];v.u=uv.u0+v.u*(uv.u1-uv.u0);v.v=uv.v0+v.v*(uv.v1-uv.v0);}
 }
-Image haloImage(Image im){im.texture=im.halo;im.uv=im.haloUv;return im;}
+Image haloImage(Image im){im.texture=im.halo;im.uv=im.haloUv;im.mask=im.haloMask;return im;}
 void screenQuad(Vertex* out,Image im,float x,float y,float scale,float alpha,DWORD tint,float rotation){float r=x+im.width*scale,b=y+im.height*scale;DWORD color=(DWORD(std::clamp(alpha,0.f,1.f)*255)<<24)|(tint&0xffffff);Vertex v[4]={{x-.5f,y-.5f,0,1,color,0,0},{r-.5f,y-.5f,0,1,color,1,0},{x-.5f,b-.5f,0,1,color,0,1},{r-.5f,b-.5f,0,1,color,1,1}};if(rotation!=0){float cx=(x+r)*.5f,cy=(y+b)*.5f;for(auto& point:v){float dx=point.x-cx,dy=point.y-cy;point.x=cx+dx*std::cos(rotation)-dy*std::sin(rotation);point.y=cy+dx*std::sin(rotation)+dy*std::cos(rotation);}}appendQuad(out,v);remapUV(out,6,im.uv);}
 void submitImmediate(IDirect3DDevice9* dev,IDirect3DTexture9* texture,const Vertex* vertices,unsigned count){
  if(!count)return;dev->SetTexture(0,texture);
@@ -637,7 +639,7 @@ void publishNativeFollowLayout(){
  layout.distance=cfg.worldFollowDistance;layout.tilt=cfg.worldFollowTilt;layout.height=cfg.worldFollowHeight;
  layout.lateral=cfg.worldFollowX;layout.spacing=cfg.worldFollowSpacing;layout.size=cfg.worldFollowSize;
  layout.glyphs.reserve(std::min<size_t>(f.quads.size(),64));
- for(const auto& q:f.quads){if(layout.glyphs.size()>=64)break;layout.glyphs.push_back({q.x,q.y,q.w,q.h,q.angle,q.color,q.slot});}
+ for(const auto& q:f.quads){if(layout.glyphs.size()>=64)break;layout.glyphs.push_back({q.x,q.y,q.w,q.h,q.angle,q.color,q.slot,q.im.mask});}
  native_world::publish(std::move(layout));
 }
 world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsigned height){
@@ -1915,7 +1917,7 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.0 ABCD active");
- note("Build flavor: v1.2.0 NATIVE WORLD N4A stage, layout transport and visual tests");
+ note("Build flavor: v1.2.0 NATIVE WORLD N4B CPU glyph atlas bridge, native geometry probe");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif

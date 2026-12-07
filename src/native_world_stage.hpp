@@ -39,7 +39,7 @@ inline void publish(Layout next){if(next.glyphs.size()>64)next.glyphs.resize(64)
 inline void clearLayout(){std::atomic_store(&published,std::make_shared<const Layout>());nativeHeading.reset();}
 inline std::atomic<bool> contextFault{false};
 struct Counters {
- std::atomic<uint64_t> presents{0},calls{0},mainCalls{0},scopeMiss{0},rectMiss{0},nativeMatrix{0},matrixMiss{0},materialMiss{0},direct{0},queued{0},submitted{0},glyphFrames{0},glyphQuads{0},glyphStale{0},glyphInvalid{0};
+ std::atomic<uint64_t> presents{0},calls{0},mainCalls{0},scopeMiss{0},rectMiss{0},nativeMatrix{0},matrixMiss{0},materialMiss{0},direct{0},queued{0},submitted{0},glyphFrames{0},glyphQuads{0},glyphStale{0},glyphInvalid{0},glyphMasked{0},glyphMaskMiss{0};
 };
 inline Counters stats;
 inline std::atomic<int> lastMaterialFailure{-1};
@@ -142,6 +142,7 @@ inline void __fastcall postView(void* self,void*,const void* view){
    for(const auto& glyph:ready->glyphs){
     GlyphGeometry world{};
     if(!glyphGeometry(nativeHeading,*ready,glyph,world)){++stats.glyphInvalid;continue;}
+    if(glyph.mask&&glyph.mask->valid())++stats.glyphMasked;else ++stats.glyphMaskMiss;
     drawQuad(world.points,glyph.color,true);++drawn;
    }
    stats.glyphQuads+=drawn;
@@ -186,7 +187,7 @@ inline void stop(){
 }
 inline bool testing(){return mode.load(std::memory_order_acquire)!=0;}
 inline void summary(const char* reason){
- log(std::string("NativeWorld N1-N3 ")+reason+" mode="+std::to_string(mode.load())+" presents="+std::to_string(stats.presents.load())+" calls="+std::to_string(stats.calls.load())+" main="+std::to_string(stats.mainCalls.load())+" scope_miss="+std::to_string(stats.scopeMiss.load())+" rect_miss="+std::to_string(stats.rectMiss.load())+" matrix="+std::to_string(stats.nativeMatrix.load())+" matrix_miss="+std::to_string(stats.matrixMiss.load())+" material_miss="+std::to_string(stats.materialMiss.load())+" direct="+std::to_string(stats.direct.load())+" queued="+std::to_string(stats.queued.load())+" submitted="+std::to_string(stats.submitted.load())+" lyric_frames="+std::to_string(stats.glyphFrames.load())+" lyric_quads="+std::to_string(stats.glyphQuads.load())+" lyric_stale="+std::to_string(stats.glyphStale.load())+" lyric_invalid="+std::to_string(stats.glyphInvalid.load()));
+ log(std::string("NativeWorld N1-N3 ")+reason+" mode="+std::to_string(mode.load())+" presents="+std::to_string(stats.presents.load())+" calls="+std::to_string(stats.calls.load())+" main="+std::to_string(stats.mainCalls.load())+" scope_miss="+std::to_string(stats.scopeMiss.load())+" rect_miss="+std::to_string(stats.rectMiss.load())+" matrix="+std::to_string(stats.nativeMatrix.load())+" matrix_miss="+std::to_string(stats.matrixMiss.load())+" material_miss="+std::to_string(stats.materialMiss.load())+" direct="+std::to_string(stats.direct.load())+" queued="+std::to_string(stats.queued.load())+" submitted="+std::to_string(stats.submitted.load())+" lyric_frames="+std::to_string(stats.glyphFrames.load())+" lyric_quads="+std::to_string(stats.glyphQuads.load())+" lyric_stale="+std::to_string(stats.glyphStale.load())+" lyric_invalid="+std::to_string(stats.glyphInvalid.load())+" glyph_masked="+std::to_string(stats.glyphMasked.load())+" mask_miss="+std::to_string(stats.glyphMaskMiss.load()));
 }
 inline void poll(){
  static bool previous=false;static uint64_t nextLog=0;

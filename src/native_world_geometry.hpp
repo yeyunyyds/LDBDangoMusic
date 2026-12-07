@@ -1,10 +1,11 @@
 #pragma once
 #include "world_follow_motion.hpp"
+#include "native_world_bitmap.hpp"
 #include <vector>
 #include <array>
 namespace dango::native_world {
 // N4-A: image-independent world geometry shared with a future Source text atlas.
-struct Glyph {float x=0,y=0,width=0,height=0,angle=0;uint32_t color=0;int slot=0;};
+struct Glyph {float x=0,y=0,width=0,height=0,angle=0;uint32_t color=0;int slot=0;std::shared_ptr<const Mask> mask{};};
 struct Layout {
  uint32_t epoch=0;uint64_t tick=0;int style=0,followMs=350;
  float distance=250,tilt=0,height=-12,lateral=0,spacing=.37f,size=1;

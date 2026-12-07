@@ -130,3 +130,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/nat
 # N4-A source-space glyph quad geometry and bounded transfer policy
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/native_world_geometry_test.cpp -o build/native_world_geometry_test
 ./build/native_world_geometry_test
+
+# Source-ready glyph masks from exact GDI ARGB; transparent atlas border
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/native_world_bitmap_test.cpp -o build/native_world_bitmap_test
+./build/native_world_bitmap_test
