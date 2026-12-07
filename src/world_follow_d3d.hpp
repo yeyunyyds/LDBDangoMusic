@@ -15,7 +15,6 @@ inline std::atomic<DWORD> renderThread{0};
 inline std::atomic<bool> fault{false};
 inline thread_local IDirect3DDevice9* installed=nullptr;
 inline thread_local IDirect3DDevice9* diagnosticInstalled=nullptr;
-inline thread_local bool calibrationActive=false;
 inline thread_local IDirect3DStateBlock9* block=nullptr;
 inline thread_local IDirect3DDevice9* blockOwner=nullptr;
 inline thread_local unsigned width=0,height=0;
@@ -23,7 +22,7 @@ inline thread_local bool attempted=false,handled=false,busy=false,occlusion=true
 inline thread_local uint64_t frames=0,hits=0,success=0,verified=0,missing=0,conflicts=0;
 inline Draw draw=nullptr;
 inline void disarm(){armed.store(nullptr,std::memory_order_release);}
-inline void release(){disarm();depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;attempted=handled=false;}
+inline void release(){disarm();if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;attempted=handled=false;}
 inline bool hdr(D3DFORMAT f){return f==D3DFMT_A16B16G16R16F||f==D3DFMT_A32B32G32R32F||f==D3DFMT_A2R10G10B10||f==D3DFMT_A2B10G10R10;}
 inline bool setup(IDirect3DDevice9* d){
  bool ok=true;auto c=[&](HRESULT hr){if(FAILED(hr))ok=false;};
@@ -63,7 +62,7 @@ inline HRESULT WINAPI indexed(IDirect3DDevice9* d,D3DPRIMITIVETYPE type,INT base
  if(SUCCEEDED(hr)&&armed.load(std::memory_order_acquire)==d&&renderThread.load()==GetCurrentThreadId()&&!attempted&&!busy&&depth_calibration::sampling){lifetime::Guard lease;if(lease){try{depth_calibration::observe(d,width,height);}catch(...){}}}
  return hr;
 }
-inline bool arm(IDirect3DDevice9* d,Draw fn,bool z,bool calibration=false){
+inline bool arm(IDirect3DDevice9* d,Draw fn,bool z){
  disarm();attempted=handled=false;if(!d||fault.load())return false;
  if(installed!=d){if(!l4npresent::patch(l4npresent::runtime(),d,47,reinterpret_cast<void*>(&viewport)))return false;installed=d;}
  if(blockOwner!=d){release();blockOwner=d;}
@@ -71,13 +70,12 @@ inline bool arm(IDirect3DDevice9* d,Draw fn,bool z,bool calibration=false){
  Ref<IDirect3DSurface9> back;D3DSURFACE_DESC desc{};
  if(FAILED(d->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back.p))||!back.p||FAILED(back.p->GetDesc(&desc)))return false;
  width=desc.Width;height=desc.Height;draw=fn;occlusion=z;++frames;
- bool first=calibration&&!calibrationActive;calibrationActive=calibration;
  if(diagnosticInstalled!=d){if(!l4npresent::patch(l4npresent::runtime(),d,82,reinterpret_cast<void*>(&indexed)))return false;diagnosticInstalled=d;}
  const auto now=GetTickCount64();const auto& profile=depth_calibration::profile;
  const bool ready=profile.ready(now);
- const bool audit=first||frames%120==0||(ready&&now-profile.tick>5000&&frames%30==0);
+ const bool audit=frames%120==0||(ready&&now-profile.tick>5000&&frames%30==0);
  const bool sample=!ready||depth_calibration::forceSample||audit;
- depth_calibration::begin(sample,audit||frames==1);if(sample)++depth_calibration::sampledFrames;
+ depth_calibration::begin(sample);if(sample)++depth_calibration::sampledFrames;
  renderThread.store(GetCurrentThreadId());armed.store(d,std::memory_order_release);return true;
 }
 }

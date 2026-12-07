@@ -3,8 +3,6 @@
 #include <cstring>
 #include <limits>
 namespace dango::depth_calibration {
-inline int next(int mode){return (mode+1)%4;}
-inline float distance(int mode){return mode==1?100.f:mode==2?250.f:500.f;}
 // D3D shader comment CTAB offsets are relative to the header after FOURCC.
 // Accept only a named float4, 4-register constant; never guess c8.
 inline int registerOf(const uint32_t* code,size_t words){

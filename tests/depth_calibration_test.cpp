@@ -3,7 +3,6 @@
 using namespace dango;
 int main(){
  using namespace depth_calibration;
- assert(next(0)==1&&next(3)==0&&distance(1)==100&&distance(2)==250&&distance(3)==500);
  uint32_t code[32]{};code[0]=0xfffe0300;code[1]=(20u<<16)|0xfffe;code[2]=0x42415443;
  auto* b=reinterpret_cast<unsigned char*>(code+3);
  auto w32=[&](size_t off,uint32_t n){std::memcpy(b+off,&n,4);};auto w16=[&](size_t off,uint16_t n){std::memcpy(b+off,&n,2);};
@@ -19,7 +18,7 @@ int main(){
  ProjectionProfile profile;ProjectionKey key{1,2,3,1920,1200};Matrix4 out{};
  assert(profile.learn(weapon,scene,pose,key,100,1));assert(!profile.reconstruct(weapon,pose,key,101,out));
  assert(profile.learn(weapon,scene,pose,key,101,2));assert(profile.reconstruct(weapon,pose,key,102,out));assert(compare(scene,out,pose).z<.0001f);
- assert(profile.reconstruct(scene,pose,key,103,out));assert(!profile.reconstruct(weapon,pose,key,20102,out));
+ assert(profile.reconstruct(scene,pose,key,103,out));auto epochChanged=key;epochChanged.epoch++;assert(!profile.reconstruct(weapon,pose,epochChanged,103,out));auto sizeChanged=key;sizeChanged.width++;assert(!profile.reconstruct(weapon,pose,sizeChanged,103,out));assert(!profile.reconstruct(weapon,pose,key,20102,out));
  auto other=key;other.ds=3;assert(!profile.reconstruct(weapon,pose,other,103,out));
  auto changed=weapon;changed[1]*=.9f;assert(!profile.reconstruct(changed,pose,key,103,out));
  // Log-derived independent camera orientations and positions, not hardcoded runtime coefficients.
