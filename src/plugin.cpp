@@ -56,6 +56,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "camera_diagnostics.hpp"
 #include "source_camera.hpp"
 #include "world_follow_d3d.hpp"
+#include "native_scene_d3d.hpp"
 #include "source_roster.hpp"
 #include "source_walls.hpp"
 #include "source_entities.hpp"
@@ -640,8 +641,16 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  if(frame.epoch!=w.epoch||!cameraFrameFresh(frame,matrixTick)||frame.width!=width||frame.height!=height)return Result::Unavailable;
  using namespace depth_calibration;
  ProjectionKey key{rtIdentity,dsIdentity,frame.epoch,width,height};
- if(ambiguous||overflow){profile.reset();forceSample=true;++w.rejectedMatrices;return Result::Unavailable;}
- if(matched){
+ Matrix4 authoritative{};
+ const bool nativeVerified=!overflow&&native_scene::select(frame,pose,key,authoritative);
+ if(nativeVerified){
+  // Native authority is only accepted with same-frame GPU corroboration.
+  // Keep observing this frame class; no speculative cached native authority.
+  if(ambiguous){profile.reset();forceSample=true;}
+  else{bool learned=profile.learn(frame.worldToClip,authoritative,pose,key,matrixTick,world_follow::frames);forceSample=!learned||!profile.ready(matrixTick);}
+  frame.worldToClip=authoritative;++w.sceneMatrices;
+ }else if(ambiguous||overflow){profile.reset();forceSample=true;++w.rejectedMatrices;return Result::Unavailable;}
+ else if(matched){
   if(!sceneCompatible(observed,frame.worldToClip,pose)){profile.reset();forceSample=true;++w.rejectedMatrices;return Result::Unavailable;}
   Matrix4 predicted{};if(profile.reconstruct(frame.worldToClip,pose,key,matrixTick,predicted)){
    auto error=compare(observed,predicted,pose);++w.auditChecks;w.maxAuditXY=std::max(w.maxAuditXY,error.xy);w.maxAuditZ=std::max(w.maxAuditZ,error.z);
@@ -1030,9 +1039,12 @@ BOOL WINAPI presentEnter(void*) noexcept {
 void WINAPI presentLeave(void*) noexcept {lifetime::callbacks.fetch_sub(1);}
 HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
  world_follow::disarm();
+ if(cfg.worldFollow||worldFollowPreview.load())native_scene::connect();
  depth_calibration::begin(false);
  followWorld.clearPlan();worldFrameDevice=frame->device;
  if(worldFollowLogActive){
+  static uint64_t nextNativeLog=0;auto nativeTick=GetTickCount64();
+  if(nativeTick>=nextNativeLog){nextNativeLog=nativeTick+5000;note("NativeScene S1 callbacks="+std::to_string(native_scene::callbacks)+" captured="+std::to_string(native_scene::captured)+" matched="+std::to_string(native_scene::matched)+" recovered="+std::to_string(native_scene::conflictRecovered)+" wrong_pair="+std::to_string(native_scene::wrongPair)+" unmatched="+std::to_string(native_scene::unmatched)+" maxXY="+std::to_string(native_scene::maxXY)+" maxZ="+std::to_string(native_scene::maxZ));}
   const bool calibrated=depth_calibration::profile.ready(GetTickCount64());
   if(calibrated!=worldFollowCalibrated){
    if(logger)logger(calibrated?plugin_log::Info:plugin_log::Warning,calibrated?(worldFollowEverCalibrated?"WorldFollow scene projection recalibrated":"WorldFollow scene projection calibrated"):"WorldFollow scene projection invalidated");
@@ -1879,7 +1891,7 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.0 ABCD active");
- note("Build flavor: v1.2.0 WORLD FOLLOW A2V production calibrated projection");
+ note("Build flavor: v1.2.0 WORLD FOLLOW A2V S1 native corroboration");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
@@ -1902,7 +1914,7 @@ public:
   while(lifetime::callbacks.load()&&GetTickCount64()<deadline)Sleep(1);
   if(lifetime::callbacks.load()){note("DangoMusic shutdown deferred: callbacks in flight; module retained");stopStarted=false;return;}
   if(!disconnectPresent()){note("DangoMusic shutdown deferred: Present Broker transaction active");stopStarted=false;return;}
-  stopExternalCameraTest();source_camera::shutdownListener=nullptr;source_camera::stop();if(started){shutdown();started=false;}
+  stopExternalCameraTest();source_camera::shutdownListener=nullptr;native_scene::stop();source_camera::stop();if(started){shutdown();started=false;}
   if(renderOwner){CloseHandle(renderOwner);renderOwner=nullptr;}
   note("DangoMusic shutdown complete");
  }

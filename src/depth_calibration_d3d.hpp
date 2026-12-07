@@ -1,11 +1,12 @@
 #pragma once
 #include "depth_calibration_policy.hpp"
+#include "native_scene_policy.hpp"
 #include <d3d9.h>
 #include <vector>
 #include <array>
 namespace dango::depth_calibration {
 struct Pair {
- IUnknown* rt=nullptr;IUnknown* ds=nullptr;Matrix4 matrix{};unsigned count=0;bool conflict=false;
+ IUnknown* rt=nullptr;IUnknown* ds=nullptr;Matrix4 matrix{};unsigned count=0;bool conflict=false;native_scene::Candidates candidates{};
  void reset(){if(rt)rt->Release();if(ds)ds->Release();*this={};}
 };
 struct Shader {
@@ -17,6 +18,7 @@ inline thread_local std::array<Shader,128> shaders{};
 inline thread_local bool sampling=false,matched=false,ambiguous=false;
 inline thread_local unsigned calls=0,overflow=0;
 inline thread_local Matrix4 observed{};
+inline thread_local const native_scene::Candidates* boundaryCandidates=nullptr;
 inline thread_local uintptr_t rtIdentity=0,dsIdentity=0;
 inline thread_local ProjectionProfile profile;
 inline thread_local bool forceSample=true;
@@ -24,7 +26,7 @@ inline thread_local uint64_t sampledFrames=0;
 inline IUnknown* identity(IUnknown* p){IUnknown* out=nullptr;if(p)p->QueryInterface(IID_IUnknown,reinterpret_cast<void**>(&out));return out;}
 inline void clearPairs(){for(auto& p:pairs)p.reset();sampling=false;}
 inline void clear(){clearPairs();for(auto& s:shaders)s.reset();profile.reset();forceSample=true;}
-inline void begin(bool enabled){if(sampling)clearPairs();sampling=enabled;matched=ambiguous=false;calls=overflow=0;rtIdentity=dsIdentity=0;}
+inline void begin(bool enabled){if(sampling)clearPairs();sampling=enabled;matched=ambiguous=false;calls=overflow=0;rtIdentity=dsIdentity=0;boundaryCandidates=nullptr;}
 inline int shaderRegister(IDirect3DVertexShader9* vs){
  for(const auto& s:shaders)if(s.shader==vs)return s.reg;
  bool room=false;for(const auto& s:shaders)if(!s.shader){room=true;break;}if(!room)return -1;
@@ -57,11 +59,11 @@ inline void observe(IDirect3DDevice9* dev,unsigned width,unsigned height){
  if(x)x->Release();if(y)y->Release();
  if(!slot){++overflow;return;}
  if(slot->count&&!same(slot->matrix,m))slot->conflict=true;
- ++slot->count;
+ slot->candidates.add(m);++slot->count;
 }
 inline void boundary(IDirect3DSurface9* rt,IDirect3DSurface9* ds){
  IUnknown* x=identity(rt),*y=identity(ds);rtIdentity=reinterpret_cast<uintptr_t>(x);dsIdentity=reinterpret_cast<uintptr_t>(y);
- if(sampling)for(auto& p:pairs)if(x&&y&&p.rt==x&&p.ds==y){ambiguous=p.conflict;matched=p.count>0&&!p.conflict;observed=p.matrix;break;}
+ if(sampling)for(auto& p:pairs)if(x&&y&&p.rt==x&&p.ds==y){ambiguous=p.conflict;matched=p.count>0&&!p.conflict;observed=p.matrix;boundaryCandidates=&p.candidates;break;}
  if(x)x->Release();if(y)y->Release();
 }
 }
