@@ -858,8 +858,9 @@ runtime_demand::Source sourceDemand(){
  runtime_demand::Input i;
  const auto c=std::atomic_load(&settings);
  const auto follow=std::atomic_load(&followSettings);
- i.enabled=c->enabled;i.demo=c->demo;i.world=c->worldLyrics||c->worldFollow||worldFollowPreview.load();
- i.preview=positionPreview.load()||worldFollowPreview.load();i.wallPreview=wallPositionPreview.load();i.followPreview=followPositionPreview.load();
+ const bool nativeLyricPreview=native_world::mode.load()==4;
+ i.enabled=c->enabled;i.demo=c->demo;i.world=c->worldLyrics||c->worldFollow||worldFollowPreview.load()||nativeLyricPreview;
+ i.preview=positionPreview.load()||worldFollowPreview.load()||nativeLyricPreview;i.wallPreview=wallPositionPreview.load();i.followPreview=followPositionPreview.load();
  i.sample=follow->sample;i.menu=nativeHud.isOpen();
  if(i.enabled&&!resetDisplayRevision.load()){
   const auto playback=playbackAvailability(*std::atomic_load(&snapshot),now());
@@ -953,7 +954,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  if(route!=previousRoute&&(route==4||previousRoute==4)){worldPeakEntries.clear();worldLyricLifecycle.reset();}
  if(!preview&&route!=previousRoute){note(std::string("Lyric route: ")+(route==3?"cinematic":route==4?"world-follow":route==2?"entity":route==1?"wall":"world"));if(previousRoute==0)worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);if(route!=2){entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();}previousRoute=route;}
  if(cfg.enabled&&cfg.worldLyrics&&build::diagnostics&&cfg.debugOverlay&&!preview&&!wallMode){auto status=image(dev,cameraValid?std::string("GAME CAMERA: ACTIVE"):std::string("GAME CAMERA: ")+source_camera::status()+" - screen fallback");draw(dev,status,16,cfg.demo?64.f:16.f,std::min(.65f,desc.Width*.9f/std::max(status.width,1)),.8f,cameraValid?0x99ffbb:0xffcc88);}
- if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();if(!native_world::testing())prepareFollowWorldSample(dev,gameFrame);}
+ if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();if(!native_world::testing()||native_world::mode.load()==4){prepareFollowWorldSample(dev,gameFrame);if(native_world::mode.load()==4&&followWorld.ready)publishNativeFollowLayout();}}
  else if(!cfg.enabled&&!preview&&!followPositionPreview.load()){}
  else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid,pose,float(desc.Width),float(desc.Height));}
  else if(cinematicRoute){
@@ -962,7 +963,8 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  else if(followRoute&&native_world::testing()){
   worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();
   if(native_world::mode.load()==4){
-   prepareFollowWorld(dev,gameFrame,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
+   if(display.lyrics&&at>=0)prepareFollowWorld(dev,gameFrame,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
+   else prepareFollowWorldSample(dev,gameFrame);
    if(followWorld.ready)publishNativeFollowLayout();
   }
  }
