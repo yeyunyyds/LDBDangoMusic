@@ -58,7 +58,9 @@ using Name=const char*(__thiscall*)(void*);
 using Dimension=int(__thiscall*)(void*);
 inline std::atomic<uint64_t> texturedQuads{0},texturedBatches{0},uploads{0},regenCalls{0},failures{0},queueDraws{0},queueDeferred{0};
 inline std::atomic<int> lastFailure{-1};
+inline std::atomic<bool> fatalRefusal{false};
 inline void fail(int code,const char* reason){
+ if(code>=2)fatalRefusal=true;
  ++failures;
  if(lastFailure.exchange(code)!=code)log(std::string("NativeText N4-C refused[")+std::to_string(code)+"]: "+reason);
 }
@@ -129,7 +131,7 @@ inline bool refused=false;
 inline bool validated=false;
 inline uintptr_t clientBase=0,materialBase=0;inline void* materialSystem=nullptr;
 inline bool initialize(uintptr_t client,uintptr_t material,void* nativeMaterial){
- if(refused)return false;
+ if(refused||fatalRefusal.load())return false;
  if(validated)return client==clientBase&&material==materialBase&&nativeMaterial==materialSystem;
  if(!profile(client,material,nativeMaterial)){refused=true;fail(1,"source create-material/texture or KeyValues ABI fingerprint mismatch");return false;}
  validated=true;clientBase=client;materialBase=material;materialSystem=nativeMaterial;
@@ -210,7 +212,7 @@ inline void release(){
     reinterpret_cast<Release>(vt[textureReleaseSlot])(page.texture);
   }
  }
- gpuPages.clear();atlas.reset();refused=validated=false;clientBase=materialBase=0;materialSystem=nullptr;lastFailure=-1;
+ gpuPages.clear();atlas.reset();refused=validated=false;fatalRefusal=false;clientBase=materialBase=0;materialSystem=nullptr;lastFailure=-1;
 }
 inline bool meshBatch(void* ctx,bool queued,unsigned pageIndex,const std::vector<TextQuad>& quads,size_t first,size_t count){
  if(!count||pageIndex>=gpuPages.size()||!gpuPages[pageIndex]||!gpuPages[pageIndex]->initialized||count>64)return false;
