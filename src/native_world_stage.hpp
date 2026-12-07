@@ -2,6 +2,8 @@
 #include "source_camera.hpp"
 #include "plugin_lifetime.hpp"
 #include "native_world_policy.hpp"
+#include "native_world_geometry.hpp"
+#include <memory>
 #include <mutex>
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -31,9 +33,13 @@ inline StageFn original=nullptr;
 inline bool installed=false;
 inline unsigned installedCount=0;
 inline std::atomic<int> mode{0};
+inline std::shared_ptr<const Layout> published=std::make_shared<const Layout>();
+inline thread_local world_follow::Heading nativeHeading{};
+inline void publish(Layout next){if(next.glyphs.size()>64)next.glyphs.resize(64);std::atomic_store_explicit(&published,std::make_shared<const Layout>(std::move(next)),std::memory_order_release);}
+inline void clearLayout(){std::atomic_store(&published,std::make_shared<const Layout>());nativeHeading.reset();}
 inline std::atomic<bool> contextFault{false};
 struct Counters {
- std::atomic<uint64_t> presents{0},calls{0},mainCalls{0},scopeMiss{0},rectMiss{0},nativeMatrix{0},matrixMiss{0},materialMiss{0},direct{0},queued{0},submitted{0};
+ std::atomic<uint64_t> presents{0},calls{0},mainCalls{0},scopeMiss{0},rectMiss{0},nativeMatrix{0},matrixMiss{0},materialMiss{0},direct{0},queued{0},submitted{0},glyphFrames{0},glyphQuads{0},glyphStale{0},glyphInvalid{0};
 };
 inline Counters stats;
 inline std::atomic<int> lastMaterialFailure{-1};
@@ -113,17 +119,34 @@ inline void __fastcall postView(void* self,void*,const void* view){
   GameCameraFrame f;f.active=1;f.epoch=epoch;f.width=unsigned(w);f.height=unsigned(h);f.tick=GetTickCount64();
   Matrix4 proj{},pixels{};reinterpret_cast<MatrixFn>(e+matrixRva)(render,view,&f.worldToView,&proj,&f.worldToClip,&pixels);
   CameraPose pose;Quad quad;
-  if(!usableCamera(f,f.tick,pose)||!makeQuad(pose,probeDistance(active),quad)){++stats.matrixMiss;return;}
+  if(!usableCamera(f,f.tick,pose)||(active!=4&&!makeQuad(pose,probeDistance(active),quad))){++stats.matrixMiss;return;}
   ++stats.nativeMatrix;
   bool queued=false;if(!materialContext(queued))return;
   if(queued)++stats.queued;else ++stats.direct;
-  // Native RenderTriangle uses __utilVertexColor with vertexcolor/vertexalpha.
-  // Its queued branch copies all three Vec3 and color by value into a Source
-  // functor; no plugin callback, GPU hook, borrowed stack pointer or flush.
+  // RenderTriangle owns its queued argument payload: no plugin callback and no
+  // borrowed pointer crosses the game's render-queue boundary.
   auto tri=reinterpret_cast<TriangleFn>(c+triangleRva);
-  auto& v=quad.vertices;uint32_t color=active==1?0xa050ff70u:0xa0ffcc40u;
-  tri(&v[0],&v[1],&v[2],color,true);tri(&v[0],&v[2],&v[3],color,true);
-  ++stats.submitted;
+  auto drawQuad=[&](const std::array<Vec3,4>& v,uint32_t color,bool depth){
+   tri(&v[0],&v[1],&v[2],color,depth);tri(&v[2],&v[1],&v[3],color,depth);
+   tri(&v[2],&v[1],&v[0],color,depth);tri(&v[3],&v[1],&v[2],color,depth);
+  };
+  if(active!=4){
+   const uint32_t color=active==1?0xe050ff70u:active==2?0xe0ffcc40u:0xffff40ffu;
+   drawQuad(quad.vertices,color,probeDepth(active));++stats.submitted;
+  }else{
+   auto ready=std::atomic_load_explicit(&published,std::memory_order_acquire);
+   if(!ready||!validLayout(*ready,f.epoch,f.tick)){++stats.glyphStale;return;}
+   if(!nativeHeading.update(f,pose,f.tick,ready->followMs)){++stats.glyphInvalid;return;}
+   ++stats.glyphFrames;
+   unsigned drawn=0;
+   for(const auto& glyph:ready->glyphs){
+    GlyphGeometry world{};
+    if(!glyphGeometry(nativeHeading,*ready,glyph,world)){++stats.glyphInvalid;continue;}
+    drawQuad(world.points,glyph.color,true);++drawn;
+   }
+   stats.glyphQuads+=drawn;
+   if(drawn)++stats.submitted;
+  }
  }catch(...){++stats.matrixMiss;}
 }
 inline bool connect(){
@@ -152,23 +175,23 @@ inline bool connect(){
   }++n;
  }
  installedCount=n;installed=true;lastInstallFailure=-1;
- log("NativeWorld N1: verified PostViewDrawScene[34], 3/3 tables; F7 cycles OFF/64/250; native RenderTriangle queue path");
+ log("NativeWorld N1-N4A: verified PostViewDrawScene[34], 3/3 tables; F7 OFF/64/250/NO-Z/lyric-geometry; native triangles");
  return true;
 }
 inline void stop(){
- mode=0;std::lock_guard<std::mutex> guard(installMutex);if(!installed||!clientModule)return;
+ mode=0;clearLayout();std::lock_guard<std::mutex> guard(installMutex);if(!installed||!clientModule)return;
  auto c=reinterpret_cast<uintptr_t>(clientModule);
  for(auto rva:viewTables){auto slot=reinterpret_cast<void**>(c+rva)+stageSlot;if(readable(slot,sizeof(void*)))swapSlot(slot,reinterpret_cast<void*>(&postView),reinterpret_cast<void*>(original));}
  installed=false;installedCount=0;
 }
 inline bool testing(){return mode.load(std::memory_order_acquire)!=0;}
 inline void summary(const char* reason){
- log(std::string("NativeWorld N1-N3 ")+reason+" mode="+std::to_string(mode.load())+" presents="+std::to_string(stats.presents.load())+" calls="+std::to_string(stats.calls.load())+" main="+std::to_string(stats.mainCalls.load())+" scope_miss="+std::to_string(stats.scopeMiss.load())+" rect_miss="+std::to_string(stats.rectMiss.load())+" matrix="+std::to_string(stats.nativeMatrix.load())+" matrix_miss="+std::to_string(stats.matrixMiss.load())+" material_miss="+std::to_string(stats.materialMiss.load())+" direct="+std::to_string(stats.direct.load())+" queued="+std::to_string(stats.queued.load())+" submitted="+std::to_string(stats.submitted.load()));
+ log(std::string("NativeWorld N1-N3 ")+reason+" mode="+std::to_string(mode.load())+" presents="+std::to_string(stats.presents.load())+" calls="+std::to_string(stats.calls.load())+" main="+std::to_string(stats.mainCalls.load())+" scope_miss="+std::to_string(stats.scopeMiss.load())+" rect_miss="+std::to_string(stats.rectMiss.load())+" matrix="+std::to_string(stats.nativeMatrix.load())+" matrix_miss="+std::to_string(stats.matrixMiss.load())+" material_miss="+std::to_string(stats.materialMiss.load())+" direct="+std::to_string(stats.direct.load())+" queued="+std::to_string(stats.queued.load())+" submitted="+std::to_string(stats.submitted.load())+" lyric_frames="+std::to_string(stats.glyphFrames.load())+" lyric_quads="+std::to_string(stats.glyphQuads.load())+" lyric_stale="+std::to_string(stats.glyphStale.load())+" lyric_invalid="+std::to_string(stats.glyphInvalid.load()));
 }
 inline void poll(){
  static bool previous=false;static uint64_t nextLog=0;
  bool down=(GetAsyncKeyState(VK_F7)&0x8000)!=0;
- if(down&&!previous){summary("before-switch");int next=nextMode(mode.load());mode.store(next,std::memory_order_release);log("NativeWorld N1-N3 probe mode="+std::to_string(next)+" distance="+std::to_string(probeDistance(next)));if(next&&!installed)connect();nextLog=0;}
+ if(down&&!previous){summary("before-switch");int next=nextMode(mode.load());mode.store(next,std::memory_order_release);log("NativeWorld N4-A probe mode="+std::to_string(next)+" phase="+modeLabel(next)+" distance="+std::to_string(probeDistance(next)));if(next&&!installed)connect();nextLog=0;}
  previous=down;if(!testing())return;++stats.presents;
  auto tick=GetTickCount64();if(tick>=nextLog){nextLog=tick+5000;summary("periodic");}
 }

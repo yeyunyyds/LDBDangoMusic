@@ -13,8 +13,10 @@ inline bool makeQuad(const CameraPose& pose,float distance,Quad& out){
  auto x=pose.right*(distance*.10f),y=pose.up*(distance*.045f);
  out.vertices={center-x+y,center-x-y,center+x-y,center+x+y};return true;
 }
-inline int nextMode(int mode){return mode==0?1:mode==1?2:0;}
-inline float probeDistance(int mode){return mode==1?64.f:mode==2?250.f:0.f;}
+inline int nextMode(int mode){return mode>=4?0:mode+1;}
+inline float probeDistance(int mode){return mode==1||mode==3?64.f:mode==2||mode==4?250.f:0.f;}
+inline bool probeDepth(int mode){return mode!=3;}
+inline const char* modeLabel(int mode){switch(mode){case 1:return "64 depth";case 2:return "250 depth";case 3:return "64 NO DEPTH";case 4:return "lyric geometry depth";default:return "off";}}
 inline bool primaryRect(int x,int y,int w,int h,int screenW,int screenH){
  return !x&&!y&&w>=64&&h>=64&&w<=32768&&h<=32768&&w==screenW&&h==screenH;
 }
