@@ -16,4 +16,16 @@ int main(){
  Matrix4 weapon{0,-1.08f,0,0,0,0,1.72f,0,1.00001f,0,0,-1,1,0,0,0};
  assert(sceneCompatible(scene,weapon,pose));auto delta=compare(weapon,scene,pose);assert(delta.valid==9&&delta.z>.05f&&delta.xy>.05f);
  auto wrong=scene;wrong[15]=20;assert(!sceneCompatible(wrong,weapon,pose));wrong=scene;wrong[3]=100;assert(!sceneCompatible(wrong,weapon,pose));
+ ProjectionProfile profile;ProjectionKey key{1,2,3,1920,1200};Matrix4 out{};
+ assert(profile.learn(weapon,scene,pose,key,100,1));assert(!profile.reconstruct(weapon,pose,key,101,out));
+ assert(profile.learn(weapon,scene,pose,key,101,2));assert(profile.reconstruct(weapon,pose,key,102,out));assert(compare(scene,out,pose).z<.0001f);
+ assert(profile.reconstruct(scene,pose,key,103,out));assert(!profile.reconstruct(weapon,pose,key,20102,out));
+ auto other=key;other.ds=3;assert(!profile.reconstruct(weapon,pose,other,103,out));
+ auto changed=weapon;changed[1]*=.9f;assert(!profile.reconstruct(changed,pose,key,103,out));
+ // Log-derived independent camera orientations and positions, not hardcoded runtime coefficients.
+ Matrix4 a{.018522f,-1.076676f,-.016619f,-874.676636f,.805292f,-.009660f,1.523361f,-640.088745f,.883911f,.022416f,-.467119f,-683.270569f,.883911f,.022416f,-.467118f,-682.269897f};
+ Matrix4 b{.012680f,-.737074f,-.011377f,-598.788818f,.551289f,-.006613f,1.042867f,-438.193939f,.883917f,.022417f,-.467122f,-689.274780f,.883911f,.022416f,-.467118f,-682.269897f};
+ Matrix4 c{.918318f,-.562620f,.000442f,-1078.578491f,.372451f,.609154f,1.568257f,120.727455f,.475602f,.775960f,-.414356f,149.780502f,.475601f,.775959f,-.414356f,150.780365f};
+ Matrix4 d{.628665f,-.385160f,.000303f,-738.376587f,.254974f,.417016f,1.073602f,82.647972f,.475605f,.775965f,-.414359f,143.781387f,.475601f,.775959f,-.414356f,150.780365f};
+ Projection ap,bp,cp;assert(projection(a,ap)&&projection(b,bp)&&projection(c,cp));assert(sameProjection(ap,cp));auto replay=rebuild(c,cp,bp);for(size_t i=0;i<16;++i)assert(std::abs(replay[i]-d[i])<.002f);
 }

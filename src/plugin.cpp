@@ -546,7 +546,7 @@ struct FollowWorld {
  std::vector<FollowWorldQuad> quads;
  LyricLifecycle life;world_follow::Heading heading;
  std::shared_ptr<const Config> settingsRef;
- uint64_t generation=0,tick=0,liveMatrices=0,oldMatrices=0,sceneMatrices=0,rejectedMatrices=0;uint32_t epoch=0;
+ uint64_t generation=0,tick=0,liveMatrices=0,oldMatrices=0,sceneMatrices=0,rejectedMatrices=0,rebuiltMatrices=0,unavailableMatrices=0;uint32_t epoch=0;
  bool ready=false,preview=false;int calibration=0;int layout=-1;uint64_t revision=~uint64_t(0);
  void reset(){ready=false;quads.clear();entries.clear();life.reset();heading.reset();settingsRef.reset();layout=-1;}
  void clearPlan(){ready=false;preview=false;calibration=0;quads.clear();settingsRef.reset();}
@@ -628,9 +628,26 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  if(source_camera::currentRenderFrame(frame)){++w.liveMatrices;}else return Result::Unavailable;
  const auto matrixTick=uint64_t(now());
  if(frame.epoch!=w.epoch||!usableCamera(frame,matrixTick)||frame.width!=width||frame.height!=height||!cameraPose(frame,pose))return Result::Unavailable;
- if(!depth_calibration::matched||!depth_calibration::sceneCompatible(depth_calibration::observed,frame.worldToClip,pose)){++w.rejectedMatrices;return Result::Unavailable;}
- if(depth_calibration::verbose)depth_calibration::report=depth_calibration::describe(frame,pose);
- frame.worldToClip=depth_calibration::observed;++w.sceneMatrices;
+ using namespace depth_calibration;
+ ProjectionKey key{rtIdentity,dsIdentity,frame.epoch,width,height};
+ if(verbose)report=describe(frame,pose);
+ if(ambiguous||overflow){profile.reset();forceSample=true;++w.rejectedMatrices;return Result::Unavailable;}
+ if(matched){
+  if(!sceneCompatible(observed,frame.worldToClip,pose)){profile.reset();forceSample=true;++w.rejectedMatrices;return Result::Unavailable;}
+  Matrix4 predicted{};if(profile.reconstruct(frame.worldToClip,pose,key,matrixTick,predicted)){
+   auto error=compare(observed,predicted,pose);if(error.valid!=9||error.xy>.0005f||error.z>.0001f){profile.reset();if(verbose)report+=" audit=RECALIBRATE";}
+   else if(verbose)report+=" auditXY="+std::to_string(error.xy)+" auditZ="+std::to_string(error.z);
+  }
+  bool learned=profile.learn(frame.worldToClip,observed,pose,key,matrixTick,world_follow::frames);
+  forceSample=!learned||!profile.ready(matrixTick);
+  if(verbose)report+=" profile="+std::to_string(profile.confirmations)+" proj="+std::to_string(profile.scene.x)+","+std::to_string(profile.scene.y)+","+std::to_string(profile.scene.a)+","+std::to_string(profile.scene.b);
+  frame.worldToClip=observed;++w.sceneMatrices;
+ }else{
+  Matrix4 rebuilt{};
+  if(!profile.reconstruct(frame.worldToClip,pose,key,matrixTick,rebuilt)){profile.reset();forceSample=true;++w.unavailableMatrices;return Result::Unavailable;}
+  frame.worldToClip=rebuilt;++w.rebuiltMatrices;
+  if(verbose)report+=" reconstructed=1 age_ms="+std::to_string(matrixTick-profile.tick);
+ }
  if(sample)w.heading.reset();
  if(!w.heading.update(frame,pose,matrixTick,current->worldFollowMs))return Result::Unavailable;
 
@@ -923,7 +940,9 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  }
  else if(followRoute){
   worldDrawn=true;
-  if(world_follow::fallback(world_follow::handled,cfg.worldFollowFallback&&!worldDepthCalibration.load())){
+  static uint64_t missingSince=0;auto fallbackTick=uint64_t(now());
+  if(world_follow::handled)missingSince=0;else if(!missingSince||fallbackTick<missingSince)missingSince=fallbackTick;
+  if(world_follow::fallback(world_follow::handled,cfg.worldFollowFallback&&!worldDepthCalibration.load())&&fallbackTick-missingSince>=500){
    if(display.metadata)drawSongInfo(dev,*state,gameFrame,false,pose,float(desc.Width),float(desc.Height));
    if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),false,gameFrame,pose,float(desc.Width),float(desc.Height));
   }else if(!worldPeakEntries.empty()){worldPeakEntries.clear();worldLyricLifecycle.reset();}
@@ -1006,7 +1025,7 @@ HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
  bool f7=(GetAsyncKeyState(VK_F7)&0x8000)!=0;
  if(f7&&!worldDepthF7Held&&!worldFollowPreview.load()&&std::atomic_load(&settings)->worldFollow){worldDepthCalibration=depth_calibration::next(worldDepthCalibration.load());followWorld.heading.reset();note("DepthCal mode="+std::to_string(worldDepthCalibration.load())+(worldDepthCalibration.load()?" distance="+std::to_string(int(depth_calibration::distance(worldDepthCalibration.load()))):" normal"));}
  worldDepthF7Held=f7;followWorld.clearPlan();worldFrameDevice=frame->device;
- if(world_follow::frames&&(world_follow::frames==1||world_follow::frames%300==0)){static uint64_t last=0;if(last!=world_follow::frames){last=world_follow::frames;note("WorldFollow frames="+std::to_string(last)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" live="+std::to_string(followWorld.liveMatrices)+" cached="+std::to_string(followWorld.oldMatrices)+" scene="+std::to_string(followWorld.sceneMatrices)+" missing="+std::to_string(world_follow::missing)+" conflict="+std::to_string(world_follow::conflicts)+" rejected="+std::to_string(followWorld.rejectedMatrices));}}
+ if(world_follow::frames&&(world_follow::frames==1||world_follow::frames%300==0)){static uint64_t last=0;if(last!=world_follow::frames){last=world_follow::frames;note("WorldFollow frames="+std::to_string(last)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" live="+std::to_string(followWorld.liveMatrices)+" cached="+std::to_string(followWorld.oldMatrices)+" scene="+std::to_string(followWorld.sceneMatrices)+" missing="+std::to_string(world_follow::missing)+" conflict="+std::to_string(world_follow::conflicts)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames));}}
  if(world_follow::fault.load()){static bool reported=false;if(!reported){reported=true;note("WorldFollow state restore failed; early backend disabled until restart");}}
  nativeHud.pollHotkey(frame->device);
  if(canSkipIdleRender())return S_FALSE;
@@ -1838,7 +1857,7 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.0 ABCD active");
- note("Build flavor: v1.2.0 WORLD FOLLOW A2V candidate 3 scene matrix");
+ note("Build flavor: v1.2.0 WORLD FOLLOW A2V candidate 4 calibrated projection");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif

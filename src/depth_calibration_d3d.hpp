@@ -22,9 +22,12 @@ inline thread_local int observedReg=-1;
 inline thread_local uintptr_t rtIdentity=0,dsIdentity=0;
 inline thread_local unsigned sameDraws=0;
 inline thread_local std::string report;
+inline thread_local ProjectionProfile profile;
+inline thread_local bool forceSample=true;
+inline thread_local uint64_t sampledFrames=0;
 inline IUnknown* identity(IUnknown* p){IUnknown* out=nullptr;if(p)p->QueryInterface(IID_IUnknown,reinterpret_cast<void**>(&out));return out;}
 inline void clearPairs(){for(auto& p:pairs)p.reset();sampling=false;}
-inline void clear(){clearPairs();for(auto& s:shaders)s.reset();}
+inline void clear(){clearPairs();for(auto& s:shaders)s.reset();profile.reset();forceSample=true;}
 inline void begin(bool enabled,bool detail=false){clearPairs();sampling=enabled;verbose=detail;matched=ambiguous=false;calls=named=eligible=overflow=sameDraws=0;observedReg=-1;rtIdentity=dsIdentity=0;report.clear();}
 inline int shaderRegister(IDirect3DVertexShader9* vs){
  for(const auto& s:shaders)if(s.shader==vs)return s.reg;
@@ -62,9 +65,8 @@ inline void observe(IDirect3DDevice9* dev,unsigned width,unsigned height){
  ++slot->count;
 }
 inline void boundary(IDirect3DSurface9* rt,IDirect3DSurface9* ds){
- if(!sampling)return;
  IUnknown* x=identity(rt),*y=identity(ds);rtIdentity=reinterpret_cast<uintptr_t>(x);dsIdentity=reinterpret_cast<uintptr_t>(y);
- for(auto& p:pairs)if(x&&y&&p.rt==x&&p.ds==y){sameDraws=p.count;ambiguous=p.conflict;matched=p.count>0&&!p.conflict;observed=p.matrix;observedReg=p.reg;break;}
+ if(sampling)for(auto& p:pairs)if(x&&y&&p.rt==x&&p.ds==y){sameDraws=p.count;ambiguous=p.conflict;matched=p.count>0&&!p.conflict;observed=p.matrix;observedReg=p.reg;break;}
  if(x)x->Release();if(y)y->Release();
 }
 inline std::string describe(const GameCameraFrame& frame,const CameraPose& pose){

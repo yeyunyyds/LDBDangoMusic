@@ -41,8 +41,7 @@ inline void candidate(IDirect3DDevice9* d,const D3DVIEWPORT9& next){
  FAILED(d->GetDepthStencilSurface(&ds.p))||!ds.p||FAILED(ds.p->GetDesc(&b))||a.Width!=b.Width||a.Height!=b.Height||a.MultiSampleType!=b.MultiSampleType||a.MultiSampleQuality!=b.MultiSampleQuality||FAILED(d->GetDeviceCaps(&caps)))return;
  for(unsigned i=1;i<std::min<unsigned>(caps.NumSimultaneousRTs,4);++i){Ref<IDirect3DSurface9> extra;auto hr=d->GetRenderTarget(i,&extra.p);if(extra.p||(FAILED(hr)&&hr!=D3DERR_NOTFOUND))return;}
  attempted=true;++hits;depth_calibration::boundary(rt.p,ds.p);
- if(!depth_calibration::matched){++missing;if(depth_calibration::ambiguous)++conflicts;return;}
- ++verified;
+ if(depth_calibration::sampling){if(!depth_calibration::matched)++missing;else ++verified;if(depth_calibration::ambiguous)++conflicts;}
  Ref<IDirect3DVertexBuffer9> stream;UINT offset=0,stride=0;
  if(!block||FAILED(block->Capture())||FAILED(d->GetStreamSource(0,&stream.p,&offset,&stride)))return;
  Result result=Result::Unavailable;
@@ -74,7 +73,11 @@ inline bool arm(IDirect3DDevice9* d,Draw fn,bool z,bool calibration=false){
  width=desc.Width;height=desc.Height;draw=fn;occlusion=z;++frames;
  bool first=calibration&&!calibrationActive;calibrationActive=calibration;
  if(diagnosticInstalled!=d){if(!l4npresent::patch(l4npresent::runtime(),d,82,reinterpret_cast<void*>(&indexed)))return false;diagnosticInstalled=d;}
- depth_calibration::begin(true,first||frames%120==0);
+ const auto now=GetTickCount64();const auto& profile=depth_calibration::profile;
+ const bool ready=profile.ready(now);
+ const bool audit=first||frames%120==0||(ready&&now-profile.tick>5000&&frames%30==0);
+ const bool sample=!ready||depth_calibration::forceSample||audit;
+ depth_calibration::begin(sample,audit||frames==1);if(sample)++depth_calibration::sampledFrames;
  renderThread.store(GetCurrentThreadId());armed.store(d,std::memory_order_release);return true;
 }
 }
