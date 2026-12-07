@@ -554,13 +554,15 @@ struct FollowWorld {
  void clearPlan(){ready=false;preview=false;quads.clear();settingsRef.reset();}
  void releaseStorage(){reset();std::vector<FollowWorldQuad>().swap(quads);std::vector<Entry>().swap(entries);}
 } followWorld;
-void worldFollowSummary(int level,const char* reason){
+void worldFollowSummary(int level,const char* reason) noexcept {
  if(!logger||!plugin_log::allowed(level,plugin_log::debugEnabled()))return;
+ try{
  std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ);
  logger(level,line.c_str());
+ }catch(...){}
 }
-void worldFollowLogStop(){if(worldFollowLogActive){worldFollowSummary(plugin_log::Info,"inactive");worldFollowLogActive=false;}worldFollowCalibrated=worldFollowEverCalibrated=worldFollowFallbackLogged=false;}
-void worldFollowReset(){worldFollowLogStop();world_follow::release();followWorld.releaseStorage();std::vector<Vertex>().swap(followWorldVertices);worldFollowMissingSince=0;}
+void worldFollowLogStop() noexcept {if(worldFollowLogActive){worldFollowSummary(plugin_log::Info,"inactive");worldFollowLogActive=false;}worldFollowCalibrated=worldFollowEverCalibrated=false;}
+void worldFollowReset(){worldFollowLogStop();world_follow::release();followWorld.releaseStorage();std::vector<Vertex>().swap(followWorldVertices);worldFollowMissingSince=0;worldFollowFallbackLogged=false;
 void prepareFollowWorldSample(IDirect3DDevice9* dev,const GameCameraFrame& camera){
  auto& w=followWorld;w.clearPlan();if(!camera.active)return;
  if(w.epoch!=camera.epoch){w.reset();w.epoch=camera.epoch;}

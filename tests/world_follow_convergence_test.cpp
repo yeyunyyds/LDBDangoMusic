@@ -16,10 +16,10 @@ int main(){
  panel.epoch--;panel.normal={1,0,0};assert(!wall::projectPanel(panel,f,pose,1920,1200,b));
  auto dir=std::filesystem::temp_directory_path()/("dango-log-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
  plugin_log::Sink sink;const auto active=dir/"L4D2DangoMusic.log",previous=dir/"L4D2DangoMusic.previous.log";
- assert(!sink.write(dir,plugin_log::Debug,"hidden",120,false));
- assert(sink.write(dir,plugin_log::Info,"first",120,false));assert(sink.write(dir,plugin_log::Warning,"second",120,false));assert(sink.write(dir,plugin_log::Error,"third",120,false));
- assert(std::filesystem::exists(previous)&&std::filesystem::file_size(active)<=120&&std::filesystem::file_size(previous)<=120);
- assert(sink.write(dir,plugin_log::Debug,"visible",120,true));
+ assert(!sink.write(dir,plugin_log::Debug,"hidden",90,false));
+ assert(sink.write(dir,plugin_log::Info,"first",90,false));assert(sink.write(dir,plugin_log::Warning,"second",90,false));assert(sink.write(dir,plugin_log::Error,"third",90,false));
+ assert(std::filesystem::exists(previous)&&std::filesystem::file_size(active)<=90&&std::filesystem::file_size(previous)<=90);
+ assert(sink.write(dir,plugin_log::Debug,"visible",90,true));
  std::ifstream in(active);std::string contents((std::istreambuf_iterator<char>(in)),{});assert(contents.find("[DEBUG] visible")!=std::string::npos);in.close();
  std::filesystem::remove_all(dir);
 }

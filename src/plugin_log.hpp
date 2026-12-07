@@ -4,9 +4,11 @@
 #include <mutex>
 #include <string>
 #include <cstdlib>
+#include <cstring>
+#include <cstdint>
 namespace dango::plugin_log {
 enum Level:int {Debug=-1,Info=0,Warning=1,Error=2};
-inline bool debugEnabled() noexcept {static const bool enabled=[](){const char* v=std::getenv("DANGO_LOG_LEVEL");return v&&std::string(v)=="debug";}();return enabled;}
+inline bool debugEnabled() noexcept {static const bool enabled=[](){const char* v=std::getenv("DANGO_LOG_LEVEL");return v&&std::strcmp(v,"debug")==0;}();return enabled;}
 inline const char* label(int level) noexcept {return level<Info?"DEBUG":level==Info?"INFO":level==Warning?"WARNING":"ERROR";}
 inline bool allowed(int level,bool debug) noexcept {return level>=Info||debug;}
 class Sink {
