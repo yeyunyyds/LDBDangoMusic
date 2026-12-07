@@ -201,4 +201,16 @@
     "wallEffects": false
   },
   "visualPresets": []
+,
+  "worldFollow": false,
+  "worldFollowOcclusion": true,
+  "worldFollowFallback": true,
+  "worldFollowLayout": 1,
+  "worldFollowMs": 350,
+  "worldFollowDistance": 250,
+  "worldFollowTilt": 12,
+  "worldFollowHeight": -12,
+  "worldFollowX": 0,
+  "worldFollowSpacing": 0.37,
+  "worldFollowSize": 1
 }
