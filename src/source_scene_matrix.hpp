@@ -116,9 +116,9 @@ inline void __fastcall capture(void* self,void*,const void* view){
     !wanted.load(std::memory_order_relaxed)||!hooked||renderScope!=1)return;
  const auto clientBase=reinterpret_cast<uintptr_t>(clientModule),engineBase=reinterpret_cast<uintptr_t>(engineModule);
  if(returnAddress!=clientBase+returnRva)return;
- // A failed new capture must not accidentally reuse an older image of the
- // same View_Render invocation (e.g. a subview or a failed camera probe).
- latest.ready=false;
+ // Do not invalidate the last main-scene snapshot for unrelated
+ // post-view subpasses. A secondary view can run after the main pass in
+ // the same View_Render invocation (reflections, viewmodels, portals).
  try{
   if(!readable(view,0xd0)||!readable(engine,sizeof(void*)))return;
   const auto b=static_cast<const unsigned char*>(view);int x=0,y=0,w=0,h=0,sw=0,sh=0;
@@ -129,6 +129,10 @@ inline void __fastcall capture(void* self,void*,const void* view){
      reinterpret_cast<BoolFn>(vt[LoadingSlot])(engine))return;
   reinterpret_cast<SizeFn>(vt[ScreenSizeSlot])(engine,sw,sh);
   if(x||y||w<64||h<64||w!=sw||h!=sh)return;
+  // Only a NEW PRIMARY view is allowed to replace or invalidate a primary
+  // capture. If its camera probe fails, fail closed rather than reuse an
+  // earlier primary capture from the same render invocation.
+  latest.ready=false;
   void* render=nullptr;
   if(!renderReady(clientBase,engineBase,render)){++failures;return;}
   GameCameraFrame f{};f.active=1;f.epoch=epoch;f.width=unsigned(w);f.height=unsigned(h);f.tick=GetTickCount64();
