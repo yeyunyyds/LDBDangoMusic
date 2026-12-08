@@ -30,5 +30,13 @@ struct Heading {
   return {center,normal,axis,{0,0,1},distance*(layout==0?1.10f:.58f),height,epoch};
  }
 };
+// Explicit F7-first policy: avoid cViewProj scans once the current Source
+// scene/depth pair is validated; recover with the legacy path if it fails.
+inline bool legacySamplingNeeded(bool stageInstalled,bool recoveryNeeded){
+ return !stageInstalled||recoveryNeeded;
+}
+// GPU command submission is the strongest cheap observable result. It is NOT
+// proof that the rasterizer wrote any visible pixels after depth testing.
+inline bool submittedAny(size_t successfulQuads){return successfulQuads!=0;}
 inline bool fallback(bool handled,bool enabled){return enabled&&!handled;}
 }
