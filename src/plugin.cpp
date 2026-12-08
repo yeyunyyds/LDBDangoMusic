@@ -657,22 +657,25 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  const bool sample=w.preview;
  if(!w.ready||current!=w.settingsRef||tick<w.tick||tick-w.tick>150||w.preview!=worldFollowPreview.load())return Result::Unavailable;
  if(!sample&&(!current->enabled||!current->worldFollow||!playbackAvailability(*music,tick).lyrics||music->generation!=w.generation||positionPreview.load()||wallPositionPreview.load()||followPositionPreview.load()||source_walls::enabled.load()||(externalCameraActive.load()&&current->cinematicLyrics)))return Result::Unavailable;
- GameCameraFrame frame{};CameraPose pose;
- if(!source_camera::currentRenderFrame(frame,&pose))return Result::Unavailable;
- const auto matrixTick=uint64_t(now());
- if(frame.epoch!=w.epoch||!cameraFrameFresh(frame,matrixTick)||frame.width!=width||frame.height!=height)return Result::Unavailable;
+ // F7 FIRST: use the native main-scene view+clip matrix pair when its
+ // Source render serial, viewport, thread, D3D target and depth all agree.
+ // Do not let an unrelated VEngineClient camera invalidation reject F7 before
+ // it is even queried. The old global camera is a recovery path only.
  using namespace depth_calibration;
- ProjectionKey key{rtIdentity,dsIdentity,frame.epoch,width,height};
- // Prefer the real main-scene projection from F7's verified Source stage.
- // Same View_Render invocation, live camera, viewport and scene W row must
- // agree. Keep A2V's historical calibration as a bounded fallback only.
- GameCameraFrame stage{};
- const bool authoritative=source_scene::get(dev,rtIdentity,dsIdentity,frame,stage,matrixTick);
+ const auto matrixTick=uint64_t(now());
+ GameCameraFrame frame{},stage{};CameraPose pose{};
+ const bool authoritative=source_scene::get(dev,rtIdentity,dsIdentity,
+                                              source_camera::epoch,width,height,
+                                              stage,matrixTick);
  if(authoritative){
-  // The F7 GetMatrices result is one coherent Source camera snapshot.
-  // Mixing its clip matrix with VEngineClient's older view matrix can make
-  // cameraPose reject a valid scene or silently offset world lyric panels.
   if(!source_scene_policy::adoptStage(frame,pose,stage))return Result::Unavailable;
+ }else if(!source_camera::currentRenderFrame(frame,&pose)){
+  return Result::Unavailable;
+ }
+ if(frame.epoch!=w.epoch||!cameraFrameFresh(frame,matrixTick)||
+    frame.width!=width||frame.height!=height)return Result::Unavailable;
+ ProjectionKey key{rtIdentity,dsIdentity,frame.epoch,width,height};
+ if(authoritative){
   ++w.sceneMatrices;
  }else if(ambiguous||overflow){
   // Conflicting depth/target evidence is unsafe: never carry calibration
