@@ -19,6 +19,10 @@ inline thread_local IDirect3DStateBlock9* block=nullptr;
 inline thread_local IDirect3DDevice9* blockOwner=nullptr;
 inline thread_local unsigned width=0,height=0,maxTargets=0;
 inline thread_local bool attempted=false,handled=false,busy=false,occlusion=true;
+// True only once a D3D DrawPrimitiveUP call could have reached the driver.
+// Used to avoid falsely calling an exception before the first draw "handled".
+inline thread_local bool drawMayHaveIssued=false;
+inline thread_local uint64_t drawExceptions=0;
 // Legacy shader sampling is a *recovery* path when the current F7 stage is
 // unavailable. Once stage projection is verified, avoid repeated indexed draw
 // interception and cViewProj scans while the scene is stable.
@@ -49,7 +53,13 @@ inline void candidate(IDirect3DDevice9* d,const D3DVIEWPORT9& next){
  Ref<IDirect3DVertexBuffer9> stream;UINT offset=0,stride=0;
  if(!block||FAILED(block->Capture())||FAILED(d->GetStreamSource(0,&stream.p,&offset,&stride)))return;
  Result result=Result::Unavailable;
- try{if(setup(d)&&draw)result=draw(d,width,height);}catch(...){result=Result::Handled;}
+ drawMayHaveIssued=false;
+ try{if(setup(d)&&draw)result=draw(d,width,height);}
+ catch(...){
+  ++drawExceptions;
+  result=suppressFallbackAfterException(drawMayHaveIssued)
+    ?Result::Handled:Result::Unavailable;
+ }
  auto restored=block->Apply();auto streamRestored=d->SetStreamSource(0,stream.p,offset,stride);
  if(FAILED(restored)||FAILED(streamRestored)||result==Result::RestoreFailed){fault=true;disarm();handled=true;return;}
  handled=result==Result::Handled;if(handled)++success;
