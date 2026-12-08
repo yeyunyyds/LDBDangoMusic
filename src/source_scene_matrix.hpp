@@ -27,7 +27,15 @@ inline Stage original=nullptr;
 inline std::atomic<bool> installed{false},wanted{false};
 inline std::atomic<IDirect3DDevice9*> boundDevice{nullptr};
 inline std::atomic<DWORD> boundThread{0};
+// Matrix capture and D3D surface provenance are independent observations.
+// F7 may provide an entirely valid Source matrix even when the current D3D
+// render target cannot be read. Never use that matrix for depth drawing
+// without the second proof, but retain it for explicit diagnosis.
 inline std::atomic<uint64_t> captures{0},failures{0},consumed{0},misses{0},surfaceMisses{0};
+inline std::atomic<uint64_t> surfaceCaptures{0},surfaceProbeMisses{0};
+inline std::atomic<uint64_t> noStage{0},cameraMismatch{0};
+inline std::atomic<uint64_t> unboundSurface{0},deviceMismatch{0},rtMismatch{0},dsMismatch{0};
+inline std::atomic<uint64_t> depthRangeMismatch{0};
 struct Capture {
  GameCameraFrame frame{};
  source_scene_policy::SurfaceIdentity surfaces{};
@@ -122,29 +130,39 @@ inline void __fastcall capture(void* self,void*,const void* view){
   reinterpret_cast<MatrixFn>(engineBase+matrixRva)(render,view,&f.worldToView,&projection,&f.worldToClip,&pixels);
   CameraPose pose{};
   if(!usableCamera(f,f.tick,pose)){++failures;return;}
+  Capture next{f,{},renderSerial,GetCurrentThreadId(),true};
+  // Record the F7-confirmed matrix regardless of D3D surface availability.
+  // A missing or differently bound framebuffer must still fail closed in get().
   auto d=boundDevice.load(std::memory_order_acquire);
-  if(!d||GetCurrentThreadId()!=boundThread.load(std::memory_order_acquire)){
-   ++surfaceMisses;return;
-  }
-  source_scene_policy::SurfaceIdentity key{};
-  if(!surfaces(d,unsigned(w),unsigned(h),key)){++surfaceMisses;return;}
-  latest={f,key,renderSerial,GetCurrentThreadId(),true};
-  ++captures;
+  if(d&&GetCurrentThreadId()==boundThread.load(std::memory_order_acquire)){
+   source_scene_policy::SurfaceIdentity key{};
+   if(surfaces(d,unsigned(w),unsigned(h),key)){
+    next.surfaces=key;++surfaceCaptures;
+   }else{++surfaceProbeMisses;}
+  }else{++surfaceProbeMisses;}
+  latest=next;++captures;
  }catch(...){++failures;}
 }
 inline bool get(IDirect3DDevice9* device,uintptr_t rt,uintptr_t ds,
                 const GameCameraFrame& current,GameCameraFrame& out,uint64_t now){
  if(!installed.load(std::memory_order_acquire)||!hooked||renderScope!=1||
     !latest.ready||latest.serial!=renderSerial||
-    latest.thread!=GetCurrentThreadId()||
-    !source_scene_policy::matches(latest.frame,current,now)){
-  ++misses;return false;
+    latest.thread!=GetCurrentThreadId()){
+  ++misses;++noStage;return false;
+ }
+ if(!source_scene_policy::matches(latest.frame,current,now)){
+  ++misses;++cameraMismatch;return false;
  }
  const source_scene_policy::SurfaceIdentity drawing{
   reinterpret_cast<uintptr_t>(device),rt,ds
  };
  if(!source_scene_policy::sameSurfaces(latest.surfaces,drawing)){
-  ++misses;++surfaceMisses;return false;
+  ++misses;++surfaceMisses;
+  if(!latest.surfaces.valid()||!drawing.valid())++unboundSurface;
+  else if(latest.surfaces.device!=drawing.device)++deviceMismatch;
+  else if(latest.surfaces.rt!=drawing.rt)++rtMismatch;
+  else if(latest.surfaces.ds!=drawing.ds)++dsMismatch;
+  return false;
  }
  out=latest.frame;++consumed;return true;
 }
