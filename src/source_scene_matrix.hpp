@@ -1,6 +1,7 @@
 #pragma once
-// Minimal F7-derived Source scene MATRIX CAPTURE ONLY.
-// Does not create materials, textures, meshes, or draw native triangles.
+// Verified Source main-scene capture + optional F7 world-lyric dispatch.
+// The hook only reads scene matrices/surface identity and invokes a consumer.
+// It never creates Source materials, textures, meshes or native triangles.
 #include "source_camera.hpp"
 #include "source_scene_policy.hpp"
 #include "plugin_lifetime.hpp"
