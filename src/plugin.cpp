@@ -541,6 +541,10 @@ void wallGlyphs(IDirect3DDevice9* dev,const wall::Panel& panel,const GameCameraF
 std::atomic<bool> worldFollowPreview{false};
 thread_local uint64_t worldFollowMissingSince=0;
 thread_local bool worldFollowFallbackLogged=false,worldFollowLogActive=false,worldFollowCalibrated=false,worldFollowEverCalibrated=false;
+// Snapshot the selected renderer during the active session. Source hooks
+// are stopped before the final summary on level shutdown, so installed
+// cannot be used to label the renderer retrospectively.
+thread_local bool worldFollowSessionF7=false;
 struct FollowWorldQuad {Image im;float x,y,w,h,angle;DWORD color;int slot;};
 thread_local std::vector<Vertex> followWorldVertices;
 struct FollowWorld {
@@ -566,7 +570,7 @@ thread_local uint64_t f7DirectContexts=0,f7QueuedContexts=0,f7UnknownContexts=0;
 void worldFollowSummary(int level,const char* reason) noexcept {
  if(!logger||!plugin_log::allowed(level,plugin_log::debugEnabled()))return;
  try{
-  const bool f7=source_scene::installed.load(std::memory_order_acquire);
+  const bool f7=worldFollowSessionF7;
   const std::string line=std::string("WorldFollow ")+reason+
    " backend="+(f7?"F7":"A2V-fallback")+
    " f7_capture="+std::to_string(source_scene::captures.load())+
@@ -606,7 +610,7 @@ void worldFollowSummary(int level,const char* reason) noexcept {
   }
  }catch(...){}
 }
-void worldFollowLogStop() noexcept {if(worldFollowLogActive){worldFollowSummary(plugin_log::Info,"inactive");worldFollowLogActive=false;}worldFollowCalibrated=worldFollowEverCalibrated=false;}
+void worldFollowLogStop() noexcept {if(worldFollowLogActive){worldFollowSummary(plugin_log::Info,"inactive");worldFollowLogActive=false;}worldFollowSessionF7=false;worldFollowCalibrated=worldFollowEverCalibrated=false;}
 void worldFollowReset(){worldFollowLogStop();world_follow::release();followWorld.releaseStorage();std::vector<Vertex>().swap(followWorldVertices);worldFollowMissingSince=0;worldFollowFallbackLogged=false;}
 void prepareFollowWorldSample(IDirect3DDevice9* dev,const GameCameraFrame& camera){
  auto& w=followWorld;w.clearPlan();if(!camera.active)return;
@@ -1214,6 +1218,7 @@ void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
  try{
   if(outcome==l4npresent::Drawn&&followWorld.ready&&!lifetime::closing.load()){
    if(source_scene::installed.load(std::memory_order_acquire)){
+    worldFollowSessionF7=true;
     // F7 is the sole world-lyric stage whenever the verified hook is installed.
     // Screen fallback still follows the existing handled/missing timer.
     // Reset after Present has consumed the previous frame's draw status.
@@ -1221,6 +1226,7 @@ void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
     world_follow::attempted=world_follow::handled=false;
     if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow F7 single-stage active");}
    }else if(world_follow::arm(worldFrameDevice,&drawFollowWorld,cfg.worldFollowOcclusion,false)){
+    worldFollowSessionF7=false;
     if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow A2V compatibility fallback (F7 unavailable)");}
    }else{
     static bool reported=false;
