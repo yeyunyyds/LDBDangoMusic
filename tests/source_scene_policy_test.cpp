@@ -12,6 +12,14 @@ int main(){
  src.worldToClip={0,-1.08f,0,0,0,0,1.72f,0,1.00001f,0,0,-1,1,0,0,0};
  stage.worldToClip={0,-.74f,0,0,0,0,1.18f,0,1.00001f,0,0,-7,1,0,0,0};
  assert(source_scene_policy::matches(stage,src,110));
+ using source_scene_policy::SurfaceIdentity;
+ assert(!source_scene_policy::sameSurfaces({},{}));
+ SurfaceIdentity a{1,2,3}, b{1,2,3};
+ assert(source_scene_policy::sameSurfaces(a,b));
+ b.device=7;assert(!source_scene_policy::sameSurfaces(a,b));
+ b=a;b.rt=9;assert(!source_scene_policy::sameSurfaces(a,b));
+ b=a;b.ds=9;assert(!source_scene_policy::sameSurfaces(a,b));
+ b=a;b.rt=0;assert(!source_scene_policy::sameSurfaces(a,b));
  auto bad=stage;bad.epoch++;assert(!source_scene_policy::matches(bad,src,110));
  bad=stage;bad.width=1280;assert(!source_scene_policy::matches(bad,src,110));
  bad=stage;bad.tick=1;assert(!source_scene_policy::matches(bad,src,130));
