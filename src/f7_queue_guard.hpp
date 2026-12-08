@@ -1,5 +1,5 @@
 #pragma once
-// Read-only Source rendering-context classification for the F7 D3D9 experiment.
+// Read-only Source rendering-context classification for F7 D3D9 lyrics.
 // No material creation, queue mutation, flush, or additional engine hooks.
 // Based only on the exact already-verified client/materialsystem x86 ABI.
 #include "source_camera.hpp"
