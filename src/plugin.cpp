@@ -1053,6 +1053,8 @@ BOOL WINAPI presentEnter(void*) noexcept {
 }
 void WINAPI presentLeave(void*) noexcept {lifetime::callbacks.fetch_sub(1);}
 HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
+ // Demand-gated: F7 stage only observes the scene when world-follow is used.
+ source_scene::wanted.store(cfg.worldFollow||worldFollowPreview.load(),std::memory_order_relaxed);
  world_follow::disarm();
  depth_calibration::begin(false);
  followWorld.clearPlan();worldFrameDevice=frame->device;
