@@ -75,6 +75,8 @@ inline bool writable(const void* ptr,size_t bytes){
  if(!(info.Protect&(PAGE_READWRITE|PAGE_EXECUTE_READWRITE|PAGE_WRITECOPY|PAGE_EXECUTE_WRITECOPY)))return false;
  return uintptr_t(ptr)+bytes<=uintptr_t(info.BaseAddress)+info.RegionSize;
 }
+// N4-C.2: Experimental, narrowly scoped L4N vtable compatibility path.
+inline bool l4nTextureHook=false;
 inline std::string profileIssue(uintptr_t client,uintptr_t material,void* materialObject){
  // Report the first *exact* failing contract; do not bypass any check.
  // Disk SHA256-confirmed client(6).dll/materialsystem.dll pass all these
@@ -174,8 +176,7 @@ struct GpuPage{
 inline AtlasLayoutCache atlas;
 inline std::vector<std::unique_ptr<GpuPage>> gpuPages;
 inline bool refused=false;
-// N4-C.2: Experimental, narrowly scoped L4N vtable compatibility path.
-inline bool l4nTextureHook=false;
+
 inline bool validated=false;
 inline uintptr_t clientBase=0,materialBase=0;inline void* materialSystem=nullptr;
 inline bool initialize(uintptr_t client,uintptr_t material,void* nativeMaterial){
