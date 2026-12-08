@@ -30,8 +30,8 @@ inline thread_local bool needsLegacySample=true;
 inline void noteSceneProjection(bool valid){needsLegacySample=!valid;}
 inline thread_local uint64_t frames=0,hits=0,success=0,verified=0,missing=0,conflicts=0;
 inline Draw draw=nullptr;
-// F7 stage owns a separate reusable state block: no SetViewport interception,
-// shader sampling or D3D hook is required for its normal path.
+// F7 single-stage drawing uses a separate reusable state block; its normal
+// path does not require SetViewport hooks or legacy shader sampling.
 inline thread_local IDirect3DStateBlock9* stageBlock=nullptr;
 inline thread_local IDirect3DDevice9* stageOwner=nullptr;
 inline thread_local unsigned stageMaxTargets=0;
