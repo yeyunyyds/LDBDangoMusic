@@ -29,6 +29,13 @@ inline bool sameSurfaces(const SurfaceIdentity& stage,const SurfaceIdentity& dra
 // The native-stage caller additionally requires an identical View_Render serial
 // and thread. A 500ms cap (matching cameraFrameFresh) tolerates a very slow
 // single render invocation without permitting previous-frame reuse.
+// The clip and view matrices returned by native GetMatrices are an atomic
+// camera observation. Never splice only one into a VEngineClient frame.
+inline bool adoptStage(GameCameraFrame& current,CameraPose& pose,const GameCameraFrame& stage){
+ CameraPose fromStage{};
+ if(!stage.active||!cameraPose(stage,fromStage))return false;
+ current=stage;pose=fromStage;return true;
+}
 inline bool matches(const GameCameraFrame& stage,const GameCameraFrame& current,
                     uint64_t at,uint64_t ageMs=500){
  if(!stage.active||!current.active||!stage.epoch||stage.epoch!=current.epoch||
