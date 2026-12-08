@@ -1224,10 +1224,10 @@ void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
     // Reset after Present has consumed the previous frame's draw status.
     world_follow::disarm();
     world_follow::attempted=world_follow::handled=false;
-    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow F7 single-stage active");}
+    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow main-scene rendering active");}
    }else if(world_follow::arm(worldFrameDevice,&drawFollowWorld,cfg.worldFollowOcclusion,false)){
     worldFollowSessionF7=false;
-    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow A2V compatibility fallback (F7 unavailable)");}
+    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow compatibility renderer active (main-scene stage unavailable)");}
    }else{
     static bool reported=false;
     if(!reported){reported=true;if(logger)logger(plugin_log::Warning,"WorldFollow backend unavailable; screen fallback remains configured");}
@@ -2051,7 +2051,7 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.1 ABCD active");
- note("WorldFollow v1.2.1: F7 PostViewDrawScene -> D3D9 glyph atlas; A2V fallback if F7 unavailable");
+ note("WorldFollow v1.2.1: main-scene rendering with existing glyph atlas; compatibility fallback enabled");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
