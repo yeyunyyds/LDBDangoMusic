@@ -162,7 +162,8 @@ inline void __fastcall capture(void* self,void*,const void* view){
  }catch(...){++failures;}
 }
 inline bool get(IDirect3DDevice9* device,uintptr_t rt,uintptr_t ds,
-                const GameCameraFrame& current,GameCameraFrame& out,uint64_t now){
+                uint32_t expectedEpoch,unsigned expectedWidth,unsigned expectedHeight,
+                GameCameraFrame& out,uint64_t now){
  if(!installed.load(std::memory_order_acquire)||!hooked||renderScope!=1||
     !latest.ready||latest.serial!=renderSerial||
     latest.thread!=GetCurrentThreadId()){
@@ -172,7 +173,8 @@ inline bool get(IDirect3DDevice9* device,uintptr_t rt,uintptr_t ds,
   }
   ++misses;++noStage;return false;
  }
- if(!source_scene_policy::matches(latest.frame,current,now)){
+ if(!source_scene_policy::stageMatchesRender(latest.frame,expectedEpoch,
+                                             expectedWidth,expectedHeight,now)){
   ++misses;++cameraMismatch;return false;
  }
  const source_scene_policy::SurfaceIdentity drawing{
