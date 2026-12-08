@@ -672,10 +672,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
   // The F7 GetMatrices result is one coherent Source camera snapshot.
   // Mixing its clip matrix with VEngineClient's older view matrix can make
   // cameraPose reject a valid scene or silently offset world lyric panels.
-  CameraPose stagePose{};
-  if(!cameraPose(stage,stagePose))return Result::Unavailable;
-  frame=stage;
-  pose=stagePose;
+  if(!source_scene_policy::adoptStage(frame,pose,stage))return Result::Unavailable;
   ++w.sceneMatrices;
  }else if(ambiguous||overflow){
   // Conflicting depth/target evidence is unsafe: never carry calibration
