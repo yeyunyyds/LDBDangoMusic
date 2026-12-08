@@ -36,6 +36,10 @@ inline std::atomic<uint64_t> surfaceCaptures{0},surfaceProbeMisses{0};
 inline std::atomic<uint64_t> noStage{0},cameraMismatch{0};
 inline std::atomic<uint64_t> unboundSurface{0},deviceMismatch{0},rtMismatch{0},dsMismatch{0};
 inline std::atomic<uint64_t> depthRangeMismatch{0};
+// If an A2V viewport switch happens BEFORE the Source stage capture, the
+// supposed F7-first handoff cannot succeed for that render invocation.
+inline std::atomic<uint64_t> primaryViews{0},secondaryViews{0},a2vBeforeStage{0},stageAfterA2v{0};
+inline thread_local uint64_t earlyLookupSerial=0;
 struct Capture {
  GameCameraFrame frame{};
  source_scene_policy::SurfaceIdentity surfaces{};
@@ -128,7 +132,11 @@ inline void __fastcall capture(void* self,void*,const void* view){
      !reinterpret_cast<BoolFn>(vt[InGameSlot])(engine)||
      reinterpret_cast<BoolFn>(vt[LoadingSlot])(engine))return;
   reinterpret_cast<SizeFn>(vt[ScreenSizeSlot])(engine,sw,sh);
-  if(!source_scene_policy::primaryViewport(x,y,w,h,sw,sh))return;
+  if(!source_scene_policy::primaryViewport(x,y,w,h,sw,sh)){
+   ++secondaryViews;return;
+  }
+  ++primaryViews;
+  if(earlyLookupSerial==renderSerial)++stageAfterA2v;
   // Only a NEW PRIMARY view is allowed to replace or invalidate a primary
   // capture. If its camera probe fails, fail closed rather than reuse an
   // earlier primary capture from the same render invocation.
@@ -158,6 +166,10 @@ inline bool get(IDirect3DDevice9* device,uintptr_t rt,uintptr_t ds,
  if(!installed.load(std::memory_order_acquire)||!hooked||renderScope!=1||
     !latest.ready||latest.serial!=renderSerial||
     latest.thread!=GetCurrentThreadId()){
+  if(installed.load(std::memory_order_relaxed)&&hooked&&renderScope==1&&
+     earlyLookupSerial!=renderSerial){
+   earlyLookupSerial=renderSerial;++a2vBeforeStage;
+  }
   ++misses;++noStage;return false;
  }
  if(!source_scene_policy::matches(latest.frame,current,now)){
