@@ -238,7 +238,7 @@ inline bool connect(){
  if(!checkBytes(c+callRva,callsite,sizeof(callsite))||
     !checkBytes(c+originalRva,entry,sizeof(entry))||
     !checkBytes(e+matrixRva,matrix,sizeof(matrix))){
-  log("SourceScene F7 matrix capture refused: binary fingerprint mismatch");return false;
+  log("SourceScene main-scene capture refused: binary fingerprint mismatch");return false;
  }
  // Source's render singleton can be initialized after OnGameLaunch.
  // The original F7 path verifies this object inside each scene callback.
@@ -247,7 +247,7 @@ inline bool connect(){
  for(auto rva:viewTables){
   auto vt=reinterpret_cast<void**>(c+rva);
   if(!readable(vt,(slot+1)*sizeof(void*))||vt[slot]!=expected){
-   log("SourceScene F7 matrix capture refused: CViewRender vtable differs");return false;
+   log("SourceScene main-scene capture refused: CViewRender vtable differs");return false;
   }
  }
  original=reinterpret_cast<Stage>(expected);
@@ -256,12 +256,12 @@ inline bool connect(){
   if(!swap(reinterpret_cast<void**>(c+rva)+slot,expected,reinterpret_cast<void*>(&capture))){
    for(unsigned i=0;i<done;++i)swap(reinterpret_cast<void**>(c+viewTables[i])+slot,
                                   reinterpret_cast<void*>(&capture),expected);
-   log("SourceScene F7 matrix capture refused: stage hook installation failed");
+   log("SourceScene main-scene capture refused: stage hook installation failed");
    return false;
   }++done;
  }
  installed.store(true,std::memory_order_release);
- log("SourceScene F7: verified PostViewDrawScene[34] 3/3 tables; main-scene lyric stage ready");
+ log("SourceScene: main-scene lyric stage ready (verified PostViewDrawScene[34] 3/3)");
  return true;
 }
 inline void stop(){
