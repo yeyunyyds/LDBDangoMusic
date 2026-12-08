@@ -119,6 +119,9 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc -Ivendor 
 
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/depth_calibration_test.cpp -o build/depth_calibration_test
 ./build/depth_calibration_test
+# F7 native stage to existing A2V renderer: same-view provenance tests.
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/source_scene_policy_test.cpp -o build/source_scene_policy_test
+./build/source_scene_policy_test
 
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/world_follow_convergence_test.cpp -o build/world_follow_convergence_test
 ./build/world_follow_convergence_test
