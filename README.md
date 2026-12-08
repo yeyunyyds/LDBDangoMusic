@@ -1,6 +1,6 @@
 # L4D2DangoMusic
 
-> 当前版本：[v1.2.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.1)。本次更新改进特定方向下世界跟随歌词的投影复用，详见 [更新日志](docs/releases/v1.2.1.md)。[菜单使用说明](docs/menu-navigation-preview.md)
+> 当前已发布稳定版：[v1.2.0](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.0)。v1.2.1 为**尚未构建、尚未实机验证、尚未发布**的 F7 场景矩阵复用源码候选，详见 [研究记录](docs/releases/v1.2.1.md)。[菜单使用说明](docs/menu-navigation-preview.md)
 
 为《求生之路 2》（Left 4 Dead 2）提供音乐歌词显示的 L4N 插件。通过兼容 LX / BLF 的本地音乐 API 获取播放进度和歌词，在游戏中呈现带逐字动画的歌词，并支持世界空间定位、歌名与作者显示以及游戏内调节。
 
@@ -48,11 +48,13 @@
 
 默认连接 `127.0.0.1:23330`。不同播放器版本提供的 API 可能不同，请先确认所用版本支持上述接口。
 
-世界空间模式依赖受支持的 Source 相机接口与游戏构建；无法取得有效相机信息时，插件会回退到屏幕显示。v1.2.1 在同一有效场景条件下，复用此前成功校准的投影系数并使用当前相机重建世界歌词；无需依赖屏幕回退修复方向问题。普通世界空间歌词不提供墙体遮挡；场景挂画使用世界几何射线做整幅遮挡检查，范围和限制见挂画指南。
+世界空间模式依赖受支持的 Source 相机接口与游戏构建；无法取得有效相机信息时，插件会回退到屏幕显示。v1.2.1 源码候选改为优先尝试 F7 已验证的 Source 主场景矩阵，必须核对同一渲染调用与相同 D3D9 颜色、深度目标，再沿用既有的 A2V 字形绘制；该修复尚无实机可见性证明，不能视为已解决方向性消失问题。普通世界空间歌词不提供墙体遮挡；场景挂画使用世界几何射线做整幅遮挡检查，范围和限制见挂画指南。
 
 ## 安装
 
-[下载 L4D2DangoMusic v1.2.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.2.1/L4D2DangoMusic-1.2.1-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.1)
+[下载当前正式版 v1.2.0](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.2.0/L4D2DangoMusic-1.2.0-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.0)
+
+> v1.2.1 仍为源码候选；按当前开发安排不进行编译、打包或正式发布。
 
 安装压缩包内仅包含 **bin 文件夹和 README.md**，不附带源码、构建工具、测试程序或额外依赖。
 
