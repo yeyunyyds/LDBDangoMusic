@@ -669,7 +669,13 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  GameCameraFrame stage{};
  const bool authoritative=source_scene::get(dev,rtIdentity,dsIdentity,frame,stage,matrixTick);
  if(authoritative){
-  frame.worldToClip=stage.worldToClip;
+  // The F7 GetMatrices result is one coherent Source camera snapshot.
+  // Mixing its clip matrix with VEngineClient's older view matrix can make
+  // cameraPose reject a valid scene or silently offset world lyric panels.
+  CameraPose stagePose{};
+  if(!cameraPose(stage,stagePose))return Result::Unavailable;
+  frame=stage;
+  pose=stagePose;
   ++w.sceneMatrices;
  }else if(ambiguous||overflow){
   // Conflicting depth/target evidence is unsafe: never carry calibration
@@ -678,7 +684,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  }
  // Reuse a previously verified scene lens when the current shader sample
  // belongs to another rendering pass. Reconstruct from CURRENT Source camera.
- const bool sceneSample=matched&&sceneCompatible(observed,frame.worldToClip,pose);
+ const bool sceneSample=!authoritative&&matched&&sceneCompatible(observed,frame.worldToClip,pose);
  if(!authoritative&&sceneSample){
   Matrix4 predicted{};if(profile.reconstruct(frame.worldToClip,pose,key,matrixTick,predicted)){
    auto error=compare(observed,predicted,pose);++w.auditChecks;w.maxAuditXY=std::max(w.maxAuditXY,error.xy);w.maxAuditZ=std::max(w.maxAuditZ,error.z);
