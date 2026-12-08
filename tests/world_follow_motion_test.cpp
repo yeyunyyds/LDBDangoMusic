@@ -19,4 +19,17 @@ int main(){
  auto left=h.panel(2,0,250,12);assert(wall::dot(left.right,{std::cos(h.yaw),std::sin(h.yaw),0})>0);
  f.epoch=2;assert(h.update(f,p,201,350));assert(std::abs(h.yaw-1.570796f)<.001f);
  p.forward={0,0,1};assert(h.update(f,p,250,350));assert(std::abs(h.yaw-1.570796f)<.001f);
+ // Regression: a valid Source callback with no projected glyphs must not
+ // suppress the configured late-screen fallback at ordinary yaw angles.
+ struct ScreenV{float x,y;};
+ ScreenV center[]={{400,200},{700,200},{400,300},{700,300}};
+ ScreenV outside[]={{-800,200},{-400,200},{-800,300},{-400,300}};
+ assert(onScreenFootprint(center,4,1920,1080));
+ assert(!onScreenFootprint(outside,4,1920,1080));
+ assert(recoverEmptyProjection(true,false,true,0));
+ assert(!recoverEmptyProjection(true,true,true,0));
+ assert(!recoverEmptyProjection(false,false,true,0));
+ assert(!recoverEmptyProjection(true,false,false,0));
+ assert(!recoverEmptyProjection(true,false,true,.85f));
+ assert(!fallback(true,true)&&fallback(false,true));
 }

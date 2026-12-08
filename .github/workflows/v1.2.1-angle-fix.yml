@@ -1,0 +1,60 @@
+name: v1.2.1 angle-dependent lyric visibility regression
+on:
+  push:
+    branches: [release/v1.2.1-angle-fix]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v121-angle-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW x86
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-i686-posix
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Regression tests
+        run: bash scripts/test.sh
+      - name: Build Windows x86
+        env:
+          DANGO_CXX: i686-w64-mingw32-g++-posix
+        run: bash scripts/build-mingw.sh
+      - name: Verify release candidate identity
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          b=Path('build/L4D2DangoMusic.dll').read_bytes()
+          assert b'Build flavor: v1.2.1 ABCD active' in b
+          assert b'WORLD FOLLOW A2V production calibrated projection' in b
+          assert b'NATIVE WORLD N4' not in b
+          assert b'DANGO_PRODUCTION_NO_DIAGNOSTICS' in b
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: L4D2DangoMusic-v1.2.1-angle-fix-candidate-x86
+          path: build/L4D2DangoMusic.dll
+          if-no-files-found: error
+  native-fixtures:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+      - name: Validate x86 trace ABI contracts
+        shell: cmd
+        run: |
+          cl /nologo /std:c++17 /EHsc /utf-8 /I src /I vendor tests\source_walls_abi_test.cpp /Fe:trace-abi.exe user32.lib
+          if errorlevel 1 exit /b 1
+          trace-abi.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /utf-8 /I src /I vendor tests\native_query_shadow_abi_test.cpp /Fe:native-query-abi.exe user32.lib
+          if errorlevel 1 exit /b 1
+          native-query-abi.exe
