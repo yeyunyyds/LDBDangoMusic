@@ -30,24 +30,5 @@ struct Heading {
   return {center,normal,axis,{0,0,1},distance*(layout==0?1.10f:.58f),height,epoch};
  }
 };
-// The A2V callback can report a handled frame even when projection rejected
-// every glyph. Treat an empty *on-screen* footprint as an unavailable frame,
-// not as proof that a depth-tested subtitle was drawn. Actual depth occlusion
-// still counts as handled: the GPU can hide valid geometry behind walls.
-template<class V> inline bool onScreenFootprint(const V* vertices,size_t count,float width,float height){
- if(!vertices||!count||!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return false;
- float minX=INFINITY,maxX=-INFINITY,minY=INFINITY,maxY=-INFINITY;
- for(size_t i=0;i<count;++i){
-  if(!std::isfinite(vertices[i].x)||!std::isfinite(vertices[i].y))return false;
-  minX=std::min(minX,vertices[i].x);maxX=std::max(maxX,vertices[i].x);
-  minY=std::min(minY,vertices[i].y);maxY=std::max(maxY,vertices[i].y);
- }
- return maxX>=0&&minX<=width&&maxY>=0&&minY<=height;
-}
-// Keep deliberately off-screen high-pitch text off screen: vertical tracking is
-// explicitly disabled. Recover a horizontal-heading projection failure only.
-inline bool recoverEmptyProjection(bool hasGlyphs,bool anyOnScreen,bool enabled,float forwardZ){
- return enabled&&hasGlyphs&&!anyOnScreen&&std::isfinite(forwardZ)&&std::abs(forwardZ)<.70f;
-}
 inline bool fallback(bool handled,bool enabled){return enabled&&!handled;}
 }
