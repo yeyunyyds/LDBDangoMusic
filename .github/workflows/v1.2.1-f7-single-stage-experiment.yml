@@ -1,0 +1,49 @@
+name: F7 single-stage world lyrics experiment (x86, no release)
+on:
+  push:
+    branches: [experiment/v1.2.1-f7-single-stage]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: f7-single-stage-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install x86 Windows compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-i686-posix
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Run full regression suite
+        run: bash scripts/test.sh
+      - name: Build x86 DangoMusic plugin
+        env:
+          DANGO_CXX: i686-w64-mingw32-g++-posix
+          DANGO_PLUGIN_ONLY: '1'
+        run: bash scripts/build-mingw.sh
+      - name: Verify distinct F7 experimental binary (never a release DLL)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct, hashlib
+          blob=Path('build/L4D2DangoMusic.dll').read_bytes()
+          assert blob[:2]==b'MZ'
+          pe=struct.unpack_from('<I',blob,0x3c)[0]
+          assert blob[pe:pe+4]==b'PE\\0\\0'
+          assert struct.unpack_from('<H',blob,pe+4)[0]==0x14c
+          assert b'EXP​​ERIMENT F7-single-stage'.replace(b'\\xe2\\x80\\x8b',b'') in blob or b'EXPERIMENT F7-single-stage' in blob
+          assert b'DANGO_PRODUCTION_NO_DIAGNOSTICS' in blob
+          assert b'DANGO_DIAGNOSTICS_ENABLED' not in blob
+          print('F7 experiment x86 DLL SHA256:',hashlib.sha256(blob).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DangoMusic-F7-single-stage-x86-EXPERIMENT-ONLY
+          path: build/L4D2DangoMusic.dll
+          if-no-files-found: error
