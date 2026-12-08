@@ -54,9 +54,11 @@ inline void __fastcall capture(void* self,void*,const void* view){
 #else
  auto returnAddress=reinterpret_cast<uintptr_t>(__builtin_return_address(0));
 #endif
- // Call the verified original unconditionally. The F7 callback is post-scene.
+ // Original Source callback always executes, even while plugin shutdown
+ // refuses new work. Guard its in-flight lifetime before any plugin state.
+ lifetime::Guard lease;
  if(original)original(self,view);
- if(!installed||!wanted.load(std::memory_order_relaxed)||!hooked||renderScope!=1)return;
+ if(!lease||!installed||!wanted.load(std::memory_order_relaxed)||!hooked||renderScope!=1)return;
  const auto clientBase=reinterpret_cast<uintptr_t>(clientModule),engineBase=reinterpret_cast<uintptr_t>(engineModule);
  if(returnAddress!=clientBase+returnRva)return;
  try{
