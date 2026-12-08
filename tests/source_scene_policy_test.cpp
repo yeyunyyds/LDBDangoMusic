@@ -21,6 +21,12 @@ int main(){
  src.worldToClip={0,-1.08f,0,0,0,0,1.72f,0,1.00001f,0,0,-1,1,0,0,0};
  stage.worldToClip={0,-.74f,0,0,0,0,1.18f,0,1.00001f,0,0,-7,1,0,0,0};
  assert(source_scene_policy::matches(stage,src,110));
+ assert(source_scene_policy::stageMatchesRender(stage,7,1920,1080,110));
+ assert(!source_scene_policy::stageMatchesRender(stage,8,1920,1080,110));
+ assert(!source_scene_policy::stageMatchesRender(stage,7,1280,1080,110));
+ assert(!source_scene_policy::stageMatchesRender(stage,7,1920,1080,650));
+ auto invalidStage=stage;invalidStage.worldToClip.fill(0);
+ assert(!source_scene_policy::stageMatchesRender(invalidStage,7,1920,1080,110));
  // A valid F7 stage must replace BOTH matrices as a coherent pair, even if
  // the previously read VEngineClient view had become unusable.
  auto adopted=src;adopted.worldToView.fill(0);adopted.worldToClip.fill(0);
