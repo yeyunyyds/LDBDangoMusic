@@ -14,6 +14,8 @@ int main(){
  assert(legacySamplingNeeded(true,true));
  assert(!legacySamplingNeeded(true,false));
  assert(!submittedAny(0)&&submittedAny(1)&&submittedAny(64));
+ assert(!suppressFallbackAfterException(false));
+ assert(suppressFallbackAfterException(true));
  struct Point{float x,y;};
  Point visible[]={{-20,10},{20,10},{-20,30},{20,30}};
  Point outside[]={{-100,10},{-20,10},{-100,30},{-20,30}};
