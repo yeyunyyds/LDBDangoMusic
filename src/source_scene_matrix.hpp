@@ -40,6 +40,12 @@ inline std::atomic<uint64_t> depthRangeMismatch{0};
 // supposed F7-first handoff cannot succeed for that render invocation.
 inline std::atomic<uint64_t> primaryViews{0},secondaryViews{0},a2vBeforeStage{0},stageAfterA2v{0};
 inline std::atomic<uint64_t> planningReuses{0};
+// Experimental single-stage submission: hand the authentic main-scene frame
+// straight to the existing glyph renderer while PostViewDrawScene is active.
+// No Source material/texture creation, no additional native engine hooks.
+using StageConsumer=bool (*)(IDirect3DDevice9*,const GameCameraFrame&) noexcept;
+inline std::atomic<StageConsumer> stageConsumer{nullptr};
+inline std::atomic<uint64_t> stageConsumerCalls{0},stageConsumerDrawn{0},stageConsumerDeclined{0};
 inline thread_local uint64_t earlyLookupSerial=0;
 struct Capture {
  GameCameraFrame frame{};
@@ -160,6 +166,16 @@ inline void __fastcall capture(void* self,void*,const void* view){
    }else{++surfaceProbeMisses;}
   }else{++surfaceProbeMisses;}
   latest=next;++captures;
+  // Only a same-thread full-screen main view with a valid D3D framebuffer
+  // may attempt direct stage drawing. The consumer must own state restoration.
+  if(next.surfaces.valid()){
+   auto consumer=stageConsumer.load(std::memory_order_acquire);
+   if(consumer){
+    ++stageConsumerCalls;
+    if(consumer(d,f))++stageConsumerDrawn;
+    else ++stageConsumerDeclined;
+   }
+  }
  }catch(...){++failures;}
 }
 // Present-time lyric-layout planning may use the most recent verified F7
@@ -253,6 +269,7 @@ inline void stop(){
    if(readable(p,sizeof(void*)))swap(p,reinterpret_cast<void*>(&capture),reinterpret_cast<void*>(original));
   }
  }
+ stageConsumer.store(nullptr,std::memory_order_release);
  installed.store(false,std::memory_order_release);wanted=false;bindDevice(nullptr);latest={};
 }
 }
