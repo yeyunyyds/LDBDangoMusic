@@ -38,6 +38,11 @@ inline bool legacySamplingNeeded(bool stageInstalled,bool recoveryNeeded){
 // GPU command submission is the strongest cheap observable result. It is NOT
 // proof that the rasterizer wrote any visible pixels after depth testing.
 inline bool submittedAny(size_t successfulQuads){return successfulQuads!=0;}
+inline bool suppressFallbackAfterException(bool drawMayHaveReachedGpu){
+ // Once a DrawPrimitiveUP call begins, partial submission cannot be ruled
+ // out; prior to that point an exception must not be logged as a draw success.
+ return drawMayHaveReachedGpu;
+}
 // Geometric viewport overlap is diagnostic only; it says nothing about
 // depth occlusion or pixel output. Valid projected quads may be off-screen
 // intentionally when the user pitches the camera vertically.
