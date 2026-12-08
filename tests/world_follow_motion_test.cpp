@@ -10,6 +10,10 @@ int main(){
  auto restored=decodeConfig(encodeConfig(defaults));assert(restored.worldFollowHeight==-22&&restored.worldFollowX==16&&restored.worldFollowSpacing==.45f&&restored.worldFollowSize==1.25f);assert(restored.worldFollow&&restored.worldFollowLayout==2&&restored.worldFollowDistance==350&&restored.worldFollowMs==650&&restored.worldFollowTilt==25&&!restored.worldFollowOcclusion&&!restored.worldFollowFallback);
  assert(boundary(0,1,0,.1f)&&!boundary(0,.1f,0,1)&&!boundary(0,1,0,1));
  assert(!fallback(true,true)&&fallback(false,true)&&!fallback(false,false));
+ assert(legacySamplingNeeded(false,false));
+ assert(legacySamplingNeeded(true,true));
+ assert(!legacySamplingNeeded(true,false));
+ assert(!submittedAny(0)&&submittedAny(1)&&submittedAny(64));
  Heading h;GameCameraFrame f;f.epoch=1;CameraPose p{};p.forward={1,0,0};
  assert(h.update(f,p,100,350));auto a=h.panel(1,0,250,12),b=h.panel(1,1,250,12);
  assert(a.center.y>0&&b.center.y<0&&a.normal.x<-.9f);
