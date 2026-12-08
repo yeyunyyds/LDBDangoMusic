@@ -21,6 +21,19 @@ int main(){
  src.worldToClip={0,-1.08f,0,0,0,0,1.72f,0,1.00001f,0,0,-1,1,0,0,0};
  stage.worldToClip={0,-.74f,0,0,0,0,1.18f,0,1.00001f,0,0,-7,1,0,0,0};
  assert(source_scene_policy::matches(stage,src,110));
+ // A valid F7 stage must replace BOTH matrices as a coherent pair, even if
+ // the previously read VEngineClient view had become unusable.
+ auto adopted=src;adopted.worldToView.fill(0);adopted.worldToClip.fill(0);
+ CameraPose adoptedPose{};
+ assert(source_scene_policy::adoptStage(adopted,adoptedPose,stage));
+ assert(adopted.worldToView==stage.worldToView);
+ assert(adopted.worldToClip==stage.worldToClip);
+ CameraPose checkedPose{};
+ assert(cameraPose(adopted,checkedPose));
+ assert(length(adoptedPose.eye-checkedPose.eye)<.0001f);
+ auto broken=stage;broken.worldToClip.fill(0);
+ assert(!source_scene_policy::adoptStage(adopted,adoptedPose,broken));
+ assert(adopted.worldToClip==stage.worldToClip);
  using source_scene_policy::SurfaceIdentity;
  using source_scene_policy::SurfaceMatch;
  using source_scene_policy::classifySurfaces;
