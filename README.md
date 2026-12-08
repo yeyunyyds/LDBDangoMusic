@@ -1,6 +1,6 @@
 # L4D2DangoMusic
 
-> 当前版本：[v1.1.0](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.1.0)。本次更新为按需运行和 Present Broker V1 性能重构，详见 [更新日志](docs/releases/v1.1.0.md)。[菜单使用说明](docs/menu-navigation-preview.md)
+> 当前稳定版：[v1.2.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.1)。本版修复世界跟随歌词在特定视角下意外消失的问题，并改善渲染时序的稳定性；见 [v1.2.1 更新说明](docs/releases/v1.2.1.md) 与 [菜单使用说明](docs/menu-navigation-preview.md)。
 
 为《求生之路 2》（Left 4 Dead 2）提供音乐歌词显示的 L4N 插件。通过兼容 LX / BLF 的本地音乐 API 获取播放进度和歌词，在游戏中呈现带逐字动画的歌词，并支持世界空间定位、歌名与作者显示以及游戏内调节。
 
@@ -28,6 +28,7 @@
 - 场景挂画：支持墙面和地面，自动搜索或手动放置，各句独立停留、淡出；可选在无新表面时按顺序复用已有挂画。
 - 挂画文字布局：独立调整歌名、作者、歌词（含翻译）的左右、高度、大小和离表面距离，提供固定预览；地面文字可选随视角转向。
 - 世界空间歌词：歌词随相机移动产生视差，也可使用屏幕显示模式。
+- 世界跟随歌词：在游戏主场景中绘制带逐字动画的字幕，支持深度遮挡；不可用时按设置回退屏幕歌词。
 - 支持 1～9 个歌词位置依次轮换，分别调整高度、左右、距离和大小。
 - 歌名、作者独立显示与定位，歌词支持整体位置调节。
 - 保留六套颜色预设，另提供四套新配色、双色渐变、逐字彩虹、流动渐变和双色呼吸；支持自定义颜色、柔光、逐字弹跳和抖动。
@@ -48,11 +49,13 @@
 
 默认连接 `127.0.0.1:23330`。不同播放器版本提供的 API 可能不同，请先确认所用版本支持上述接口。
 
-世界空间模式依赖受支持的 Source 相机接口与游戏构建；无法取得有效相机信息时，插件会回退到屏幕显示。普通世界空间歌词不提供墙体遮挡；场景挂画使用世界几何射线做整幅遮挡检查，范围和限制见挂画指南。
+世界空间模式依赖受支持的游戏版本及相机接口；无法获取有效相机信息时，可按设置回退到屏幕显示。v1.2.1 调整了世界跟随歌词的绘制时机，使字幕在实际主场景阶段完成投影和提交，修复特定视角下歌词消失的问题。对不支持该绘制方式的运行环境，插件保留兼容路径和安全回退。经典投影世界歌词不提供逐像素墙体遮挡；世界跟随歌词可使用场景深度缓冲；场景挂画则通过射线检测遮挡。实际兼容性仍取决于游戏版本和插件组合。
 
 ## 安装
 
-[下载 L4D2DangoMusic v1.1.0](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.1.0/L4D2DangoMusic-1.1.0-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.1.0)
+[下载正式版 v1.2.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.2.1/L4D2DangoMusic-1.2.1-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.1)
+
+> 升级时保留现有 `config.json`。世界跟随歌词默认关闭；如需该功能，在插件菜单中开启。
 
 安装压缩包内仅包含 **bin 文件夹和 README.md**，不附带源码、构建工具、测试程序或额外依赖。
 

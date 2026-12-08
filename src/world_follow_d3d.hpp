@@ -19,11 +19,51 @@ inline thread_local IDirect3DStateBlock9* block=nullptr;
 inline thread_local IDirect3DDevice9* blockOwner=nullptr;
 inline thread_local unsigned width=0,height=0,maxTargets=0;
 inline thread_local bool attempted=false,handled=false,busy=false,occlusion=true;
+// True only once a D3D DrawPrimitiveUP call could have reached the driver.
+// Used to avoid falsely calling an exception before the first draw "handled".
+inline thread_local bool drawMayHaveIssued=false;
+inline thread_local uint64_t drawExceptions=0;
+// Legacy shader sampling is a *recovery* path when the current F7 stage is
+// unavailable. Once stage projection is verified, avoid repeated indexed draw
+// interception and cViewProj scans while the scene is stable.
+inline thread_local bool needsLegacySample=true;
+inline void noteSceneProjection(bool valid){needsLegacySample=!valid;}
 inline thread_local uint64_t frames=0,hits=0,success=0,verified=0,missing=0,conflicts=0;
 inline Draw draw=nullptr;
+// F7 single-stage drawing uses a separate reusable state block; its normal
+// path does not require SetViewport hooks or legacy shader sampling.
+inline thread_local IDirect3DStateBlock9* stageBlock=nullptr;
+inline thread_local IDirect3DDevice9* stageOwner=nullptr;
+inline thread_local unsigned stageMaxTargets=0;
+inline thread_local bool stageBusy=false;
+inline thread_local uint64_t stageAttempts=0,stageSubmitted=0,stageUnavailable=0;
+inline thread_local uint64_t stageTargetRejected=0,stageFormatRejected=0,stageStateRejected=0,stageRestoreFailed=0;
+inline void releaseStage(){
+ if(stageBlock){stageBlock->Release();stageBlock=nullptr;}
+ stageOwner=nullptr;stageMaxTargets=0;stageBusy=false;
+}
 inline void disarm(){armed.store(nullptr,std::memory_order_release);}
-inline void release(){disarm();if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;width=height=maxTargets=0;attempted=handled=false;}
+inline void release(){disarm();releaseStage();needsLegacySample=true;if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;width=height=maxTargets=0;attempted=handled=false;}
 inline bool hdr(D3DFORMAT f){return f==D3DFMT_A16B16G16R16F||f==D3DFMT_A32B32G32R32F||f==D3DFMT_A2R10G10B10||f==D3DFMT_A2B10G10R10;}
+// HDR was an A2V SetViewport heuristic, not a requirement for a verified
+// native F7 PostViewDrawScene pass. Accept only conventional color targets.
+// Never draw into depth/stencil, bump, compressed or unknown formats.
+inline bool stageColorFormat(D3DFORMAT f){
+ switch(f){
+  case D3DFMT_A8R8G8B8:
+  case D3DFMT_X8R8G8B8:
+  case D3DFMT_A8B8G8R8:
+  case D3DFMT_X8B8G8R8:
+  case D3DFMT_A16B16G16R16F:
+  case D3DFMT_A32B32G32R32F:
+  case D3DFMT_A2R10G10B10:
+  case D3DFMT_A2B10G10R10:
+  case D3DFMT_R5G6B5:
+  case D3DFMT_A1R5G5B5:
+   return true;
+  default:return false;
+ }
+}
 inline bool setup(IDirect3DDevice9* d){
  bool ok=true;auto c=[&](HRESULT hr){if(FAILED(hr))ok=false;};
  c(d->SetVertexShader(nullptr));c(d->SetPixelShader(nullptr));c(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1));
@@ -44,10 +84,89 @@ inline void candidate(IDirect3DDevice9* d,const D3DVIEWPORT9& next){
  Ref<IDirect3DVertexBuffer9> stream;UINT offset=0,stride=0;
  if(!block||FAILED(block->Capture())||FAILED(d->GetStreamSource(0,&stream.p,&offset,&stride)))return;
  Result result=Result::Unavailable;
- try{if(setup(d)&&draw)result=draw(d,width,height);}catch(...){result=Result::Handled;}
+ drawMayHaveIssued=false;
+ try{if(setup(d)&&draw)result=draw(d,width,height);}
+ catch(...){
+  ++drawExceptions;
+  result=suppressFallbackAfterException(drawMayHaveIssued)
+    ?Result::Handled:Result::Unavailable;
+ }
  auto restored=block->Apply();auto streamRestored=d->SetStreamSource(0,stream.p,offset,stride);
  if(FAILED(restored)||FAILED(streamRestored)||result==Result::RestoreFailed){fault=true;disarm();handled=true;return;}
  handled=result==Result::Handled;if(handled)++success;
+}
+// Called only from the verified F7 PostViewDrawScene callback, *after* its
+// native matrix and current device identity were validated. The original
+// Source engine callback has already run. Keep all D3D mutations inside the
+// captured state; DrawPrimitiveUP unbinds stream 0 so restore it explicitly.
+inline bool stageCandidate(IDirect3DDevice9* d,const GameCameraFrame& frame,
+                           Draw submit,bool depthTest){
+ ++stageAttempts;
+ if(!d||!submit||!frame.active||!frame.width||!frame.height||
+    stageBusy||fault.load(std::memory_order_acquire)){
+  ++stageUnavailable;return false;
+ }
+ D3DVIEWPORT9 vp{};
+ Ref<IDirect3DSurface9> rt,ds;
+ D3DSURFACE_DESC color{},depth{};
+ if(FAILED(d->GetViewport(&vp))||vp.X||vp.Y||
+    vp.Width!=frame.width||vp.Height!=frame.height||
+    std::abs(vp.MinZ)>.0001f||std::abs(vp.MaxZ-1.f)>.0001f||
+    FAILED(d->GetRenderTarget(0,&rt.p))||!rt.p||
+    FAILED(d->GetDepthStencilSurface(&ds.p))||!ds.p||
+    FAILED(rt.p->GetDesc(&color))||FAILED(ds.p->GetDesc(&depth))||
+    color.Width!=frame.width||color.Height!=frame.height||
+    depth.Width!=frame.width||depth.Height!=frame.height||
+    color.MultiSampleType!=depth.MultiSampleType||
+    color.MultiSampleQuality!=depth.MultiSampleQuality){
+  ++stageTargetRejected;return false;
+ }
+ if(!stageColorFormat(color.Format)){
+  ++stageFormatRejected;return false;
+ }
+ if(stageOwner!=d){releaseStage();stageOwner=d;}
+ if(!stageMaxTargets){
+  D3DCAPS9 caps{};
+  if(FAILED(d->GetDeviceCaps(&caps))||!caps.NumSimultaneousRTs){
+   ++stageTargetRejected;return false;
+  }
+  stageMaxTargets=std::min<unsigned>(caps.NumSimultaneousRTs,4);
+ }
+ for(unsigned i=1;i<stageMaxTargets;++i){
+  Ref<IDirect3DSurface9> extra;
+  auto hr=d->GetRenderTarget(i,&extra.p);
+  if(extra.p||(FAILED(hr)&&hr!=D3DERR_NOTFOUND)){
+   ++stageTargetRejected;return false;
+  }
+ }
+ if(!stageBlock&&(FAILED(d->CreateStateBlock(D3DSBT_ALL,&stageBlock))||!stageBlock)){
+  ++stageStateRejected;return false;
+ }
+ Ref<IDirect3DVertexBuffer9> stream;
+ UINT offset=0,stride=0;
+ if(FAILED(stageBlock->Capture())||
+    FAILED(d->GetStreamSource(0,&stream.p,&offset,&stride))){
+  ++stageStateRejected;return false;
+ }
+ struct BusyGuard{bool& flag;explicit BusyGuard(bool& f):flag(f){flag=true;}~BusyGuard(){flag=false;}} busyGuard(stageBusy);
+ occlusion=depthTest;
+ drawMayHaveIssued=false;
+ Result result=Result::Unavailable;
+ try{if(setup(d))result=submit(d,frame.width,frame.height);}
+ catch(...){
+  ++drawExceptions;
+  result=suppressFallbackAfterException(drawMayHaveIssued)
+      ?Result::Handled:Result::Unavailable;
+ }
+ const HRESULT restored=stageBlock->Apply();
+ const HRESULT streamRestored=d->SetStreamSource(0,stream.p,offset,stride);
+ if(FAILED(restored)||FAILED(streamRestored)||result==Result::RestoreFailed){
+  ++stageRestoreFailed;fault.store(true,std::memory_order_release);
+  disarm();handled=true;return false;
+ }
+ if(result!=Result::Handled){++stageUnavailable;return false;}
+ attempted=true;handled=true;++stageSubmitted;++success;
+ return true;
 }
 inline HRESULT WINAPI viewport(IDirect3DDevice9* d,const D3DVIEWPORT9* next){
  auto native=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9*,const D3DVIEWPORT9*)>(l4npresent::original(d,47));if(!native)return E_FAIL;
@@ -62,7 +181,7 @@ inline HRESULT WINAPI indexed(IDirect3DDevice9* d,D3DPRIMITIVETYPE type,INT base
  if(SUCCEEDED(hr)&&armed.load(std::memory_order_acquire)==d&&renderThread.load()==GetCurrentThreadId()&&!attempted&&!busy&&depth_calibration::sampling){lifetime::Guard lease;if(lease){try{depth_calibration::observe(d,width,height);}catch(...){}}}
  return hr;
 }
-inline bool arm(IDirect3DDevice9* d,Draw fn,bool z){
+inline bool arm(IDirect3DDevice9* d,Draw fn,bool z,bool stageInstalled=false){
  disarm();attempted=handled=false;if(!d||fault.load())return false;
  if(installed!=d){if(!l4npresent::patch(l4npresent::runtime(),d,47,reinterpret_cast<void*>(&viewport)))return false;installed=d;}
  if(blockOwner!=d){release();blockOwner=d;}
@@ -77,7 +196,8 @@ inline bool arm(IDirect3DDevice9* d,Draw fn,bool z){
  const auto now=GetTickCount64();const auto& profile=depth_calibration::profile;
  const bool ready=profile.ready(now);
  const bool audit=frames%120==0||(ready&&now-profile.tick>5000&&frames%30==0);
- const bool sample=!ready||depth_calibration::forceSample||audit;
+ const bool sample=legacySamplingNeeded(stageInstalled,needsLegacySample)&&
+                   (!ready||depth_calibration::forceSample||audit);
  depth_calibration::begin(sample);if(sample)++depth_calibration::sampledFrames;
  renderThread.store(GetCurrentThreadId());armed.store(d,std::memory_order_release);return true;
 }

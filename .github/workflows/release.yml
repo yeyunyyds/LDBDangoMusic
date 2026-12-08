@@ -18,12 +18,12 @@ permissions:
   actions: read
 
 concurrency:
-  group: release-${{ inputs.tag || (github.ref_name == 'main' && 'v1.0.2') || github.ref_name }}
+  group: release-${{ inputs.tag || (github.ref_name == 'main' && 'v1.2.1') || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   release:
-    if: github.ref_name != 'main' || github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release L4D2DangoMusic v1.0.2')
+    if: github.ref_name != 'main' || github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release L4D2DangoMusic v1.2.1')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 0
       - name: Verify version tag
         env:
-          RELEASE_TAG: ${{ inputs.tag || (github.ref_name == 'main' && 'v1.0.2') || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || (github.ref_name == 'main' && 'v1.2.1') || github.ref_name }}
         run: |
           python3 - <<'PY'
           import os, runpy, subprocess
@@ -61,7 +61,7 @@ jobs:
           python3 scripts/package.py
       - name: Verify installer and resolve exact release source
         env:
-          RELEASE_TAG: ${{ inputs.tag || (github.ref_name == 'main' && 'v1.0.2') || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || (github.ref_name == 'main' && 'v1.2.1') || github.ref_name }}
         run: |
           set -euo pipefail
           target="$(git rev-parse HEAD)"
@@ -91,7 +91,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.tag || (github.ref_name == 'main' && 'v1.0.2') || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || (github.ref_name == 'main' && 'v1.2.1') || github.ref_name }}
         run: |
           set -euo pipefail
           echo "Publishing $RELEASE_TAG from $RELEASE_SOURCE"

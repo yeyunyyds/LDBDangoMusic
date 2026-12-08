@@ -23,7 +23,7 @@ public:
    std::lock_guard<std::mutex> lock(mutex);
    std::error_code ec;std::filesystem::create_directories(directory,ec);if(ec)return false;
    const auto path=directory/"L4D2DangoMusic.log",previous=directory/"L4D2DangoMusic.previous.log";
-   std::string line="L4D2DangoMusic 1.2.0 [";line+=label(level);line+="] ";line+=message;line+='\n';
+   std::string line="L4D2DangoMusic 1.2.1 [";line+=label(level);line+="] ";line+=message;line+='\n';
    if(line.size()>cap)return false;
    uintmax_t bytes=0;bool exists=std::filesystem::exists(path,ec);if(ec)return false;
    if(exists){bytes=std::filesystem::file_size(path,ec);if(ec)return false;}

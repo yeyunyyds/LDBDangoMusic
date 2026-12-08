@@ -18,8 +18,28 @@ int main(){
  ProjectionProfile profile;ProjectionKey key{1,2,3,1920,1200};Matrix4 out{};
  assert(profile.learn(weapon,scene,pose,key,100,1));assert(!profile.reconstruct(weapon,pose,key,101,out));
  assert(profile.learn(weapon,scene,pose,key,101,2));assert(profile.reconstruct(weapon,pose,key,102,out));assert(compare(scene,out,pose).z<.0001f);
- assert(profile.reconstruct(scene,pose,key,103,out));auto epochChanged=key;epochChanged.epoch++;assert(!profile.reconstruct(weapon,pose,epochChanged,103,out));auto sizeChanged=key;sizeChanged.width++;assert(!profile.reconstruct(weapon,pose,sizeChanged,103,out));assert(!profile.reconstruct(weapon,pose,key,20102,out));
+ assert(profile.reconstruct(scene,pose,key,103,out));auto epochChanged=key;epochChanged.epoch++;assert(!profile.reconstruct(weapon,pose,epochChanged,103,out));auto sizeChanged=key;sizeChanged.width++;assert(!profile.reconstruct(weapon,pose,sizeChanged,103,out));assert(profile.reconstruct(weapon,pose,key,20102,out));assert(!profile.reconstruct(weapon,pose,key,120102,out));
  auto other=key;other.ds=3;assert(!profile.reconstruct(weapon,pose,other,103,out));
+ // One invalid scene shader sample must never destroy previous verified lens.
+ Matrix4 invalidObservation=scene;invalidObservation[15]=100;
+ assert(!profile.learn(weapon,invalidObservation,pose,key,110,3));
+ assert(profile.reconstruct(weapon,pose,key,111,out));
+ // Same known lens at multiple camera headings; rebuild world projection
+ // using a NEW camera matrix rather than old world/view pixels.
+ for(float yaw:{0.f,.7853981634f,1.5707963268f,3.1415926536f,-1.5707963268f}){
+  Vec3 forward{std::cos(yaw),std::sin(yaw),0};
+  Vec3 right{forward.y,-forward.x,0};
+  CameraPose turned{};turned.eye={0,0,0};turned.forward=forward;turned.right=right;turned.up={0,0,1};
+  Matrix4 current{1.08f*right.x,1.08f*right.y,0,0,0,0,1.72f,0,
+                  1.00001f*forward.x,1.00001f*forward.y,0,-1,
+                  forward.x,forward.y,0,0};
+  Matrix4 expected{.74f*right.x,.74f*right.y,0,0,0,0,1.18f,0,
+                   1.00001f*forward.x,1.00001f*forward.y,0,-7,
+                   forward.x,forward.y,0,0};
+  Matrix4 rotated{};assert(profile.reconstruct(current,turned,key,112,rotated));
+  auto err=compare(expected,rotated,turned);assert(err.valid==9&&err.xy<.0005f&&err.z<.0001f);
+ }
+ Matrix4 newFov=weapon;newFov[1]*=.8f;assert(!profile.reconstruct(newFov,pose,key,112,out));
  auto changed=weapon;changed[1]*=.9f;assert(!profile.reconstruct(changed,pose,key,103,out));
  // Log-derived independent camera orientations and positions, not hardcoded runtime coefficients.
  Matrix4 a{.018522f,-1.076676f,-.016619f,-874.676636f,.805292f,-.009660f,1.523361f,-640.088745f,.883911f,.022416f,-.467119f,-683.270569f,.883911f,.022416f,-.467118f,-682.269897f};

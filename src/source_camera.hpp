@@ -33,6 +33,8 @@ inline bool owns(const void* p,HMODULE m){HMODULE owner=nullptr;return p&&GetMod
 using RenderFn=void(__thiscall*)(void*,void*);using EventFn=void(__thiscall*)(void*);
 inline RenderFn originalRender=nullptr;inline EventFn originalShutdown=nullptr,originalLevelShutdown=nullptr;
 inline thread_local int renderScope=0;
+// Bind F7 post-scene captures to the exact Source View_Render invocation.
+inline thread_local uint64_t renderSerial=0;
 inline GameCameraFrame readFrame(bool active,unsigned& state,CameraPose* validatedPose=nullptr){
  GameCameraFrame f;f.epoch=epoch;f.tick=GetTickCount64();
  if(active&&engine){auto vt=*reinterpret_cast<void***>(engine);using Bool=bool(__thiscall*)(void*);using Size=void(__thiscall*)(void*,int&,int&);using Matrix=const Matrix4&(__thiscall*)(void*);
@@ -48,7 +50,7 @@ inline void capture(bool active,unsigned inactiveState=6){unsigned state=inactiv
  captureState=state;unsigned bit=1u<<state;if(!(seenCaptureStates.fetch_or(bit)&bit))log(std::string("Source capture: ")+captureStatus(state));
  std::atomic_store(&snapshot,std::make_shared<const GameCameraFrame>(f));if(auto listener=frameListener.load(std::memory_order_acquire))listener(f);
 }
-inline void __fastcall renderHook(void* self,void*,void* rect){++renderScope;originalRender(self,rect);if(renderScope==1){const bool wanted=!captureDemand||captureDemand();if(wanted){wasCapturing=true;capture(true);}else if(wasCapturing){wasCapturing=false;capture(false,7);}}--renderScope;}
+inline void __fastcall renderHook(void* self,void*,void* rect){++renderScope;if(renderScope==1)++renderSerial;originalRender(self,rect);if(renderScope==1){const bool wanted=!captureDemand||captureDemand();if(wanted){wasCapturing=true;capture(true);}else if(wasCapturing){wasCapturing=false;capture(false,7);}}--renderScope;}
 inline void __fastcall shutdownHook(void* self,void*){++epoch;auto original=originalShutdown;if(auto listener=shutdownListener.exchange(nullptr))listener();else capture(false);original(self);}
 inline void __fastcall levelHook(void* self,void*){++epoch;capture(false);originalLevelShutdown(self);}
 inline bool replace(size_t slot,void* expected,void* value){DWORD old=0;if(!VirtualProtect(table+slot,sizeof(void*),PAGE_READWRITE,&old))return false;void* actual=InterlockedCompareExchangePointer(table+slot,value,expected);DWORD ignored=0;VirtualProtect(table+slot,sizeof(void*),old,&ignored);return actual==expected;}
@@ -95,7 +97,7 @@ inline void connect(){
  if(!replace(ShutdownSlot,reinterpret_cast<void*>(originalShutdown),reinterpret_cast<void*>(&shutdownHook))){reason=8;log("Source Shutdown hook install failed");return;}
  if(!replace(LevelShutdownSlot,reinterpret_cast<void*>(originalLevelShutdown),reinterpret_cast<void*>(&levelHook))){replace(ShutdownSlot,reinterpret_cast<void*>(&shutdownHook),reinterpret_cast<void*>(originalShutdown));reason=8;log("Source LevelShutdown hook install failed");return;}
  if(!replace(RenderSlot,reinterpret_cast<void*>(originalRender),reinterpret_cast<void*>(&renderHook))){replace(ShutdownSlot,reinterpret_cast<void*>(&shutdownHook),reinterpret_cast<void*>(originalShutdown));replace(LevelShutdownSlot,reinterpret_cast<void*>(&levelHook),reinterpret_cast<void*>(originalLevelShutdown));reason=8;log("Source View_Render hook install failed");return;}
- hooked=true;reason=6;log("Source camera installed: verified VClient016 View_Render[25], VEngineClient013 matrices[37,38] (experimental)");
+ hooked=true;reason=6;log("Source camera installed: verified VClient016 View_Render[25], VEngineClient013 matrices[37,38]");
 }
 inline void stop(){if(hooked&&readable(table,(RenderSlot+1)*sizeof(void*))){replace(RenderSlot,reinterpret_cast<void*>(&renderHook),reinterpret_cast<void*>(originalRender));replace(LevelShutdownSlot,reinterpret_cast<void*>(&levelHook),reinterpret_cast<void*>(originalLevelShutdown));replace(ShutdownSlot,reinterpret_cast<void*>(&shutdownHook),reinterpret_cast<void*>(originalShutdown));}hooked=false;}
 }

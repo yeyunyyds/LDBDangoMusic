@@ -8,7 +8,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.2.0'
+VERSION = '1.2.1'
 
 
 def main():
@@ -25,10 +25,18 @@ def main():
         raise RuntimeError('Diagnostics are archived and cannot be packaged on main')
     if not diagnostic_blob and b'DANGO_PRODUCTION_NO_DIAGNOSTICS' not in blob:
         raise RuntimeError('Missing production build marker')
-    if b'Build flavor: v1.2.0 ABCD active' not in blob or b'Native shadow tick:' in blob:
+    if b'Build flavor: v1.2.1 ABCD active' not in blob or b'Native shadow tick:' in blob:
         raise RuntimeError('Expected the integrated ABCD build, not a shadow or baseline DLL')
-    if not args.variant and b'WORLD FOLLOW A2V production calibrated projection' not in blob:
-        raise RuntimeError('Expected the final v1.2.0 world-follow build')
+    if not args.variant:
+        required = (
+            b'WorldFollow v1.2.1: main-scene rendering with existing glyph atlas',
+            b'WorldFollow main-scene rendering active',
+            b'WorldFollow compatibility renderer active',
+        )
+        if any(marker not in blob for marker in required):
+            raise RuntimeError('Expected verified world-follow main-scene rendering build')
+        if b'EXPERIMENT F7-single-stage' in blob:
+            raise RuntimeError('Experimental F7 DLL cannot be published as stable')
     if b'DEPTH PROBE A/B1/B2' in blob:
         raise RuntimeError('Experimental depth probe cannot be packaged as stable')
     pe = struct.unpack_from('<I', blob, 0x3c)[0]

@@ -1,0 +1,72 @@
+name: v1.2.1 World Lyrics candidate validation (no release)
+on:
+  push:
+    branches: [release/v1.2.1-f7-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v121-f7-candidate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Windows x86 compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-i686-posix
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Run full portable regression suite
+        run: bash scripts/test.sh
+      - name: Build Windows x86 DLL
+        env:
+          DANGO_CXX: i686-w64-mingw32-g++-posix
+          DANGO_PLUGIN_ONLY: '1'
+        run: bash scripts/build-mingw.sh
+      - name: Verify production renderer identity
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, struct
+          b=Path('build/L4D2DangoMusic.dll').read_bytes()
+          assert b[:2]==b'MZ'
+          pe=struct.unpack_from('<I',b,0x3c)[0]
+          assert b[pe:pe+4]==bytes((80,69,0,0))
+          assert struct.unpack_from('<H',b,pe+4)[0]==0x14c
+          assert b'DANGO_PRODUCTION_NO_DIAGNOSTICS' in b
+          assert b'DANGO_DIAGNOSTICS_ENABLED' not in b
+          assert b'WorldFollow v1.2.1: main-scene rendering with existing glyph atlas' in b
+          assert b'WorldFollow main-scene rendering active' in b
+          assert b'WorldFollow compatibility renderer active' in b
+          assert b'EXPERIMENT F7-single-stage' not in b
+          print('Validated world-lyrics candidate x86 DLL SHA256:',hashlib.sha256(b).hexdigest())
+          PY
+      - name: Validate release packaging without publishing
+        run: |
+          python3 scripts/package.py
+          cd build/packages
+          sha256sum -c *.sha256
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          archive=Path('L4D2DangoMusic-1.2.1-l4n.zip')
+          with zipfile.ZipFile(archive) as z:
+              assert set(z.namelist()) == {
+                  'README.md',
+                  'bin/neko/plugins/L4D2DangoMusic.dll',
+                  'bin/neko/plugins/L4D2DangoMusic/config.json',
+              }
+          print('World-lyrics release candidate package verified')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: L4D2DangoMusic-v1.2.1-candidate-x86
+          path: |
+            build/L4D2DangoMusic.dll
+            build/packages/*.zip
+            build/packages/*.sha256
+          if-no-files-found: error

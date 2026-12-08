@@ -30,5 +30,31 @@ struct Heading {
   return {center,normal,axis,{0,0,1},distance*(layout==0?1.10f:.58f),height,epoch};
  }
 };
+// Explicit F7-first policy: avoid cViewProj scans once the current Source
+// scene/depth pair is validated; recover with the legacy path if it fails.
+inline bool legacySamplingNeeded(bool stageInstalled,bool recoveryNeeded){
+ return !stageInstalled||recoveryNeeded;
+}
+// GPU command submission is the strongest cheap observable result. It is NOT
+// proof that the rasterizer wrote any visible pixels after depth testing.
+inline bool submittedAny(size_t successfulQuads){return successfulQuads!=0;}
+inline bool suppressFallbackAfterException(bool drawMayHaveReachedGpu){
+ // Once a DrawPrimitiveUP call begins, partial submission cannot be ruled
+ // out; prior to that point an exception must not be logged as a draw success.
+ return drawMayHaveReachedGpu;
+}
+// Geometric viewport overlap is diagnostic only; it says nothing about
+// depth occlusion or pixel output. Valid projected quads may be off-screen
+// intentionally when the user pitches the camera vertically.
+template<class V> inline bool viewportOverlap(const V* v,size_t n,float width,float height){
+ if(!v||!n||!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return false;
+ float minX=v[0].x,maxX=v[0].x,minY=v[0].y,maxY=v[0].y;
+ for(size_t i=0;i<n;++i){
+  if(!std::isfinite(v[i].x)||!std::isfinite(v[i].y))return false;
+  minX=std::min(minX,v[i].x);maxX=std::max(maxX,v[i].x);
+  minY=std::min(minY,v[i].y);maxY=std::max(maxY,v[i].y);
+ }
+ return maxX>=0&&minX<=width&&maxY>=0&&minY<=height;
+}
 inline bool fallback(bool handled,bool enabled){return enabled&&!handled;}
 }
