@@ -41,7 +41,7 @@ inline std::atomic<uint64_t> depthRangeMismatch{0};
 // supposed F7-first handoff cannot succeed for that render invocation.
 inline std::atomic<uint64_t> primaryViews{0},secondaryViews{0},a2vBeforeStage{0},stageAfterA2v{0};
 inline std::atomic<uint64_t> planningReuses{0};
-// Experimental single-stage submission: hand the authentic main-scene frame
+// F7 single-stage submission: hand the authentic main-scene frame
 // straight to the existing glyph renderer while PostViewDrawScene is active.
 // No Source material/texture creation, no additional native engine hooks.
 using StageConsumer=bool (*)(IDirect3DDevice9*,const GameCameraFrame&) noexcept;
@@ -261,7 +261,7 @@ inline bool connect(){
   }++done;
  }
  installed.store(true,std::memory_order_release);
- log("SourceScene F7 MATRIX: verified PostViewDrawScene[34] 3/3 tables; no native material or triangle hooks");
+ log("SourceScene F7: verified PostViewDrawScene[34] 3/3 tables; main-scene lyric stage ready");
  return true;
 }
 inline void stop(){
