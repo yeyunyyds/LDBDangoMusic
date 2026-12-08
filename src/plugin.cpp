@@ -559,7 +559,7 @@ struct FollowWorld {
 void worldFollowSummary(int level,const char* reason) noexcept {
  if(!logger||!plugin_log::allowed(level,plugin_log::debugEnabled()))return;
  try{
- std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ)+" f7_capture="+std::to_string(source_scene::captures.load())+" f7_use="+std::to_string(source_scene::consumed.load())+" f7_miss="+std::to_string(source_scene::misses.load())+" f7_fail="+std::to_string(source_scene::failures.load())+" f7_surface_miss="+std::to_string(source_scene::surfaceMisses.load())+" glyph_projected="+std::to_string(followWorld.projectedQuads)+" glyph_on_screen="+std::to_string(followWorld.onscreenQuads)+" glyph_submitted="+std::to_string(followWorld.submittedQuads)+" glyph_rejected="+std::to_string(followWorld.geometryRejects)+" glyph_draw_fail="+std::to_string(followWorld.drawFailures)+" glyph_empty="+std::to_string(followWorld.emptyDraws);
+ std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ)+" f7_capture="+std::to_string(source_scene::captures.load())+" f7_use="+std::to_string(source_scene::consumed.load())+" f7_miss="+std::to_string(source_scene::misses.load())+" f7_fail="+std::to_string(source_scene::failures.load())+" f7_surface_miss="+std::to_string(source_scene::surfaceMisses.load())+" glyph_projected="+std::to_string(followWorld.projectedQuads)+" glyph_on_screen="+std::to_string(followWorld.onscreenQuads)+" glyph_submitted="+std::to_string(followWorld.submittedQuads)+" glyph_rejected="+std::to_string(followWorld.geometryRejects)+" glyph_draw_fail="+std::to_string(followWorld.drawFailures)+" glyph_empty="+std::to_string(followWorld.emptyDraws)+" draw_exceptions="+std::to_string(world_follow::drawExceptions);
  logger(level,line.c_str());
  // Matrix capture and framebuffer identity are independent stages; give each
  // its own bounded summary so a no-lyric log identifies the blocking gate.
@@ -714,8 +714,10 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  auto flush=[&](){
   if(vertices.empty())return;
   const size_t batchQuads=vertices.size()/6;
-  if(ok&&SUCCEEDED(dev->SetTexture(0,texture))&&
-     SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(vertices.size()/3),vertices.data(),sizeof(Vertex)))){
+  const bool textureReady=ok&&SUCCEEDED(dev->SetTexture(0,texture));
+  // An exception before this boundary has not submitted any primitives.
+  if(textureReady)world_follow::drawMayHaveIssued=true;
+  if(textureReady&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(vertices.size()/3),vertices.data(),sizeof(Vertex)))){
    submitted+=batchQuads;w.submittedQuads+=batchQuads;
   }else{ok=false;++w.drawFailures;}
   vertices.clear();
