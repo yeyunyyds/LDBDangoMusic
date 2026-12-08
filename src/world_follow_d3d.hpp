@@ -34,12 +34,13 @@ inline Draw draw=nullptr;
 // shader sampling or D3D hook is required for its normal path.
 inline thread_local IDirect3DStateBlock9* stageBlock=nullptr;
 inline thread_local IDirect3DDevice9* stageOwner=nullptr;
+inline thread_local unsigned stageMaxTargets=0;
 inline thread_local bool stageBusy=false;
 inline thread_local uint64_t stageAttempts=0,stageSubmitted=0,stageUnavailable=0;
 inline thread_local uint64_t stageTargetRejected=0,stageStateRejected=0,stageRestoreFailed=0;
 inline void releaseStage(){
  if(stageBlock){stageBlock->Release();stageBlock=nullptr;}
- stageOwner=nullptr;stageBusy=false;
+ stageOwner=nullptr;stageMaxTargets=0;stageBusy=false;
 }
 inline void disarm(){armed.store(nullptr,std::memory_order_release);}
 inline void release(){disarm();releaseStage();needsLegacySample=true;if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;width=height=maxTargets=0;attempted=handled=false;}
@@ -101,18 +102,21 @@ inline bool stageCandidate(IDirect3DDevice9* d,const GameCameraFrame& frame,
     color.MultiSampleQuality!=depth.MultiSampleQuality){
   ++stageTargetRejected;return false;
  }
- D3DCAPS9 caps{};
- if(FAILED(d->GetDeviceCaps(&caps))||!caps.NumSimultaneousRTs){
-  ++stageTargetRejected;return false;
+ if(stageOwner!=d){releaseStage();stageOwner=d;}
+ if(!stageMaxTargets){
+  D3DCAPS9 caps{};
+  if(FAILED(d->GetDeviceCaps(&caps))||!caps.NumSimultaneousRTs){
+   ++stageTargetRejected;return false;
+  }
+  stageMaxTargets=std::min<unsigned>(caps.NumSimultaneousRTs,4);
  }
- for(unsigned i=1;i<std::min<unsigned>(caps.NumSimultaneousRTs,4);++i){
+ for(unsigned i=1;i<stageMaxTargets;++i){
   Ref<IDirect3DSurface9> extra;
   auto hr=d->GetRenderTarget(i,&extra.p);
   if(extra.p||(FAILED(hr)&&hr!=D3DERR_NOTFOUND)){
    ++stageTargetRejected;return false;
   }
  }
- if(stageOwner!=d){releaseStage();stageOwner=d;}
  if(!stageBlock&&(FAILED(d->CreateStateBlock(D3DSBT_ALL,&stageBlock))||!stageBlock)){
   ++stageStateRejected;return false;
  }
