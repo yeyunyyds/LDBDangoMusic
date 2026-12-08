@@ -56,6 +56,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "camera_diagnostics.hpp"
 #include "source_camera.hpp"
 #include "source_scene_matrix.hpp"
+#include "f7_queue_guard.hpp"
 #include "world_follow_d3d.hpp"
 #include "source_roster.hpp"
 #include "source_walls.hpp"
@@ -559,6 +560,7 @@ struct FollowWorld {
 // Non-owning and stack-scoped: only set during a validated F7 main-scene
 // callback. Never publish borrowed glyph texture pointers to another thread.
 thread_local const GameCameraFrame* f7DrawFrame=nullptr;
+thread_local uint64_t f7DirectContexts=0,f7QueuedContexts=0,f7UnknownContexts=0;
 void worldFollowSummary(int level,const char* reason) noexcept {
  if(!logger||!plugin_log::allowed(level,plugin_log::debugEnabled()))return;
  try{
@@ -571,7 +573,10 @@ void worldFollowSummary(int level,const char* reason) noexcept {
   " stage_submit="+std::to_string(world_follow::stageSubmitted)+
   " stage_target_fail="+std::to_string(world_follow::stageTargetRejected)+
   " stage_state_fail="+std::to_string(world_follow::stageStateRejected)+
-  " stage_restore_fail="+std::to_string(world_follow::stageRestoreFailed);
+  " stage_restore_fail="+std::to_string(world_follow::stageRestoreFailed)+
+  " source_direct="+std::to_string(f7DirectContexts)+
+  " source_queued="+std::to_string(f7QueuedContexts)+
+  " source_context_unknown="+std::to_string(f7UnknownContexts);
  logger(level,line.c_str());
  // Matrix capture and framebuffer identity are independent stages; give each
  // its own bounded summary so a no-lyric log identifies the blocking gate.
@@ -786,6 +791,14 @@ bool drawF7Stage(IDirect3DDevice9* dev,const GameCameraFrame& frame) noexcept {
   const auto settingsNow=std::atomic_load(&settings);
   if(!settingsNow->worldFollow&&!worldFollowPreview.load())return false;
   if(frame.epoch!=followWorld.epoch)return false;
+  // An engine-native RenderTriangle can enqueue owned geometry safely;
+  // borrowed D3D9 glyph textures cannot be pushed through Source's queue.
+  // The F7 D3D9 experiment is direct-context ONLY until a verified native
+  // texture/mesh backend handles queued rendering without shared pointers.
+  const auto context=f7_queue_guard::inspect();
+  if(context==f7_queue_guard::Mode::Queued){++f7QueuedContexts;return false;}
+  if(context!=f7_queue_guard::Mode::Direct){++f7UnknownContexts;return false;}
+  ++f7DirectContexts;
   struct Scope {
    const GameCameraFrame*& slot;
    explicit Scope(const GameCameraFrame*& ref,const GameCameraFrame& frame)
