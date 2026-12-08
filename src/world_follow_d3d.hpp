@@ -82,7 +82,7 @@ inline bool arm(IDirect3DDevice9* d,Draw fn,bool z,bool stageInstalled=false){
  const auto now=GetTickCount64();const auto& profile=depth_calibration::profile;
  const bool ready=profile.ready(now);
  const bool audit=frames%120==0||(ready&&now-profile.tick>5000&&frames%30==0);
- const bool sample=(!stageInstalled||needsLegacySample)&&
+ const bool sample=legacySamplingNeeded(stageInstalled,needsLegacySample)&&
                    (!ready||depth_calibration::forceSample||audit);
  depth_calibration::begin(sample);if(sample)++depth_calibration::sampledFrames;
  renderThread.store(GetCurrentThreadId());armed.store(d,std::memory_order_release);return true;
