@@ -100,10 +100,9 @@ inline bool connect(){
     !checkBytes(e+matrixRva,matrix,sizeof(matrix))){
   log("SourceScene F7 matrix capture refused: binary fingerprint mismatch");return false;
  }
- void* render=nullptr;
- if(!renderReady(c,e,render)){
-  log("SourceScene F7 matrix capture refused: verified render global unavailable");return false;
- }
+ // Source's render singleton can be initialized after OnGameLaunch.
+ // The original F7 path verifies this object inside each scene callback.
+ // Do not refuse hook installation just because startup is still early.
  const auto expected=reinterpret_cast<void*>(c+originalRva);
  for(auto rva:viewTables){
   auto vt=reinterpret_cast<void**>(c+rva);
