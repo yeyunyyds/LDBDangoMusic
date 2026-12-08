@@ -572,6 +572,7 @@ void worldFollowSummary(int level,const char* reason) noexcept {
   " stage_attempts="+std::to_string(world_follow::stageAttempts)+
   " stage_submit="+std::to_string(world_follow::stageSubmitted)+
   " stage_target_fail="+std::to_string(world_follow::stageTargetRejected)+
+  " stage_format_fail="+std::to_string(world_follow::stageFormatRejected)+
   " stage_state_fail="+std::to_string(world_follow::stageStateRejected)+
   " stage_restore_fail="+std::to_string(world_follow::stageRestoreFailed)+
   " source_direct="+std::to_string(f7DirectContexts)+
