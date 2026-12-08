@@ -562,7 +562,15 @@ thread_local const GameCameraFrame* f7DrawFrame=nullptr;
 void worldFollowSummary(int level,const char* reason) noexcept {
  if(!logger||!plugin_log::allowed(level,plugin_log::debugEnabled()))return;
  try{
- std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ)+" f7_capture="+std::to_string(source_scene::captures.load())+" f7_use="+std::to_string(source_scene::consumed.load())+" f7_miss="+std::to_string(source_scene::misses.load())+" f7_fail="+std::to_string(source_scene::failures.load())+" f7_surface_miss="+std::to_string(source_scene::surfaceMisses.load())+" glyph_projected="+std::to_string(followWorld.projectedQuads)+" glyph_on_screen="+std::to_string(followWorld.onscreenQuads)+" glyph_submitted="+std::to_string(followWorld.submittedQuads)+" glyph_rejected="+std::to_string(followWorld.geometryRejects)+" glyph_draw_fail="+std::to_string(followWorld.drawFailures)+" glyph_empty="+std::to_string(followWorld.emptyDraws)+" draw_exceptions="+std::to_string(world_follow::drawExceptions);
+ std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ)+" f7_capture="+std::to_string(source_scene::captures.load())+" f7_use="+std::to_string(source_scene::consumed.load())+" f7_miss="+std::to_string(source_scene::misses.load())+" f7_fail="+std::to_string(source_scene::failures.load())+" f7_surface_miss="+std::to_string(source_scene::surfaceMisses.load())+" glyph_projected="+std::to_string(followWorld.projectedQuads)+" glyph_on_screen="+std::to_string(followWorld.onscreenQuads)+" glyph_submitted="+std::to_string(followWorld.submittedQuads)+" glyph_rejected="+std::to_string(followWorld.geometryRejects)+" glyph_draw_fail="+std::to_string(followWorld.drawFailures)+" glyph_empty="+std::to_string(followWorld.emptyDraws)+" draw_exceptions="+std::to_string(world_follow::drawExceptions)+
+  " f7_stage_calls="+std::to_string(source_scene::stageConsumerCalls.load())+
+  " f7_stage_drawn="+std::to_string(source_scene::stageConsumerDrawn.load())+
+  " f7_stage_declined="+std::to_string(source_scene::stageConsumerDeclined.load())+
+  " stage_attempts="+std::to_string(world_follow::stageAttempts)+
+  " stage_submit="+std::to_string(world_follow::stageSubmitted)+
+  " stage_target_fail="+std::to_string(world_follow::stageTargetRejected)+
+  " stage_state_fail="+std::to_string(world_follow::stageStateRejected)+
+  " stage_restore_fail="+std::to_string(world_follow::stageRestoreFailed);
  logger(level,line.c_str());
  // Matrix capture and framebuffer identity are independent stages; give each
  // its own bounded summary so a no-lyric log identifies the blocking gate.
@@ -1061,7 +1069,12 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
   auto& missingSince=worldFollowMissingSince;auto fallbackTick=uint64_t(now());
   if(world_follow::handled)missingSince=0;else if(!missingSince||fallbackTick<missingSince)missingSince=fallbackTick;
   const bool screenFallback=world_follow::fallback(world_follow::handled,cfg.worldFollowFallback)&&fallbackTick-missingSince>=500&&(display.metadata||display.lyrics);
-  if(screenFallback!=worldFollowFallbackLogged){worldFollowFallbackLogged=screenFallback;if(logger)logger(screenFallback?plugin_log::Warning:plugin_log::Info,screenFallback?"WorldFollow screen fallback entered":"WorldFollow screen fallback left");}
+  if(screenFallback!=worldFollowFallbackLogged){
+    worldFollowFallbackLogged=screenFallback;
+    if(logger)logger(screenFallback?plugin_log::Warning:plugin_log::Info,
+                     screenFallback?"WorldFollow screen fallback entered":"WorldFollow screen fallback left");
+    if(screenFallback)worldFollowSummary(plugin_log::Warning,"screen-fallback");
+   }
   if(screenFallback){
    if(display.metadata)drawSongInfo(dev,*state,gameFrame,false,pose,float(desc.Width),float(desc.Height));
    if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),false,gameFrame,pose,float(desc.Width),float(desc.Height));
