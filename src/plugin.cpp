@@ -1919,8 +1919,8 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.0 ABCD active");
- note("Build flavor: v1.2.0 NATIVE WORLD N4C2 L4N texture-slot experiment");
-  note("Build fingerprint: N4C2-L4N-SLOT79-20261208-EXPERIMENT");
+ note("Build flavor: v1.2.0 NATIVE WORLD N4C3 L4N texture/material-slot experiment");
+  note("Build fingerprint: N4C3-L4N-SLOT70-79-20261208-EXPERIMENT");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif

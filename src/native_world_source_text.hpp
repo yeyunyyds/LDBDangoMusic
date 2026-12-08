@@ -76,7 +76,7 @@ inline bool writable(const void* ptr,size_t bytes){
  return uintptr_t(ptr)+bytes<=uintptr_t(info.BaseAddress)+info.RegionSize;
 }
 // N4-C.2: Experimental, narrowly scoped L4N vtable compatibility path.
-inline bool l4nTextureHook=false;
+inline bool l4nTextureHook=false,l4nMaterialHook=false;
 inline std::string profileIssue(uintptr_t client,uintptr_t material,void* materialObject){
  // Report the first *exact* failing contract; do not bypass any check.
  // Disk SHA256-confirmed client(6).dll/materialsystem.dll pass all these
@@ -121,27 +121,30 @@ inline std::string profileIssue(uintptr_t client,uintptr_t material,void* materi
  const Slot methods[]={{createTextureSlot,createTextureFn,"CreateProceduralTexture"},
                        {createMaterialSlot,createMaterialFn,"CreateMaterial"},
                        {contextSlot,contextFn,"GetRenderContext"}};
+ bool hookedTexture=false,hookedMaterial=false;
+ auto l4n=GetModuleHandleW(L"left4neko.dll");
  for(const auto& method:methods){
   const void* actual=table[method.index];
   const uintptr_t expected=material+method.rva;
-  if(uintptr_t(actual)!=expected){
-   // The game's L4N runtime replaces this virtual entry. In mode 5 only,
-   // preserve that verified virtual dispatch instead of bypassing the hook.
-   // Never accept unowned/private pointers, unknown modules, or other slots.
-   if(method.index==createTextureSlot){
-    auto l4n=GetModuleHandleW(L"left4neko.dll");
-    if(l4n&&owns(actual,l4n)&&executable(actual)&&
-       executable(reinterpret_cast<const void*>(expected))){
-     l4nTextureHook=true;
-     log("NativeText N4-C.2: L4N owns slot 79; using existing L4N dispatch (experimental)");
-     continue;
-    }
-   }
-   std::string owner=targetOwner(actual);
-   return std::string("CMaterialSystem::")+method.name+" vtable slot "+
-    std::to_string(method.index)+" differs; owner="+owner+" (native calls refused)";
+  if(uintptr_t(actual)==expected)continue;
+  // Only the two observed L4N-owned slots are eligible for this experiment.
+  // GetRenderContext[96], the exact table, and all binary fingerprints stay strict.
+  const bool known=method.index==createTextureSlot||method.index==createMaterialSlot;
+  if(known&&l4n&&owns(actual,l4n)&&executable(actual)&&
+     executable(reinterpret_cast<const void*>(expected))){
+   if(method.index==createTextureSlot)hookedTexture=true;
+   if(method.index==createMaterialSlot)hookedMaterial=true;
+   continue;
   }
+  std::string owner=targetOwner(actual);
+  return std::string("CMaterialSystem::")+method.name+" vtable slot "+
+   std::to_string(method.index)+" differs; owner="+owner+" (native calls refused)";
  }
+ l4nTextureHook=hookedTexture;l4nMaterialHook=hookedMaterial;
+ if(hookedTexture||hookedMaterial)
+  log("NativeText N4-C.3: verified L4N ownership of create slots 79="+
+      std::to_string(hookedTexture?1:0)+" 70="+std::to_string(hookedMaterial?1:0)+
+      "; using existing virtual dispatch (experimental)");
  return {};
 }
 struct Regenerator {
@@ -228,6 +231,15 @@ inline bool createPage(unsigned n){
  setInt(kv,"$translucent",1);setInt(kv,"$nocull",1);
  setInt(kv,"$ignorez",0);setInt(kv,"$nolod",1);
  auto makeMaterial=reinterpret_cast<CreateMat>(materialBase+createMaterialFn);
+ if(l4nMaterialHook){
+  auto vt=*reinterpret_cast<void***>(materialSystem);
+  auto l4n=GetModuleHandleW(L"left4neko.dll");
+  if(!readable(vt,(createMaterialSlot+1)*sizeof(void*))||!l4n||
+     !owns(vt[createMaterialSlot],l4n)||!executable(vt[createMaterialSlot])){
+   fail(5,"L4N material virtual slot changed since validation");return false;
+  }
+  makeMaterial=reinterpret_cast<CreateMat>(vt[createMaterialSlot]);
+ }
  page.material=makeMaterial(materialSystem,page.matName.c_str(),kv);
  if(!readable(page.material,sizeof(void*))){fail(5,"CreateMaterial returned null");return false;}
  auto mv=*reinterpret_cast<void***>(page.material);
@@ -272,7 +284,7 @@ inline void release(){
     reinterpret_cast<Release>(vt[textureReleaseSlot])(page.texture);
   }
  }
- gpuPages.clear();atlas.reset();refused=validated=l4nTextureHook=false;fatalRefusal=false;clientBase=materialBase=0;materialSystem=nullptr;lastFailure=-1;
+ gpuPages.clear();atlas.reset();refused=validated=l4nTextureHook=l4nMaterialHook=false;fatalRefusal=false;clientBase=materialBase=0;materialSystem=nullptr;lastFailure=-1;
 }
 inline bool meshBatch(void* ctx,bool queued,unsigned pageIndex,const std::vector<TextQuad>& quads,size_t first,size_t count){
  if(!count||pageIndex>=gpuPages.size()||!gpuPages[pageIndex]||!gpuPages[pageIndex]->initialized||count>64)return false;
