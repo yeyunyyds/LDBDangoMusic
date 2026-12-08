@@ -573,7 +573,11 @@ void worldFollowSummary(int level,const char* reason) noexcept {
   " dev_miss="+std::to_string(source_scene::deviceMismatch.load())+
   " rt_miss="+std::to_string(source_scene::rtMismatch.load())+
   " ds_miss="+std::to_string(source_scene::dsMismatch.load())+
-  " depth_range_miss="+std::to_string(source_scene::depthRangeMismatch.load());
+  " depth_range_miss="+std::to_string(source_scene::depthRangeMismatch.load())+
+  " primary_views="+std::to_string(source_scene::primaryViews.load())+
+  " secondary_views="+std::to_string(source_scene::secondaryViews.load())+
+  " a2v_before_f7="+std::to_string(source_scene::a2vBeforeStage.load())+
+  " f7_after_a2v="+std::to_string(source_scene::stageAfterA2v.load());
  logger(level,detail.c_str());
  }catch(...){}
 }
