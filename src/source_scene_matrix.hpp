@@ -24,6 +24,7 @@ using BoolFn=bool(__thiscall*)(void*);
 inline std::mutex mutex;
 inline Stage original=nullptr;
 inline bool installed=false;
+inline std::atomic<bool> wanted{false};
 inline std::atomic<uint64_t> captures{0},failures{0},consumed{0},misses{0};
 struct Capture {GameCameraFrame frame{};uint64_t serial=0;DWORD thread=0;bool ready=false;};
 inline thread_local Capture latest{};
@@ -55,7 +56,7 @@ inline void __fastcall capture(void* self,void*,const void* view){
 #endif
  // Call the verified original unconditionally. The F7 callback is post-scene.
  if(original)original(self,view);
- if(!installed||!hooked||renderScope!=1)return;
+ if(!installed||!wanted.load(std::memory_order_relaxed)||!hooked||renderScope!=1)return;
  const auto clientBase=reinterpret_cast<uintptr_t>(clientModule),engineBase=reinterpret_cast<uintptr_t>(engineModule);
  if(returnAddress!=clientBase+returnRva)return;
  try{
@@ -133,6 +134,6 @@ inline void stop(){
    if(readable(p,sizeof(void*)))swap(p,reinterpret_cast<void*>(&capture),reinterpret_cast<void*>(original));
   }
  }
- installed=false;latest={};
+ installed=false;wanted=false;latest={};
 }
 }
