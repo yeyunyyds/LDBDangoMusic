@@ -36,6 +36,18 @@ inline bool adoptStage(GameCameraFrame& current,CameraPose& pose,const GameCamer
  if(!stage.active||!cameraPose(stage,fromStage))return false;
  current=stage;pose=fromStage;return true;
 }
+// A verified native main-scene snapshot is authoritative in its own Source
+// View_Render invocation. Do not require the VEngineClient global camera to
+// remain valid after PostViewDrawScene: that older API may describe a different
+// pass when the next D3D viewport transition fires.
+inline bool stageMatchesRender(const GameCameraFrame& stage,uint32_t epoch,
+                               unsigned width,unsigned height,uint64_t at){
+ if(!stage.active||!stage.epoch||stage.epoch!=epoch||
+    stage.width!=width||stage.height!=height||
+    !cameraFrameFresh(stage,at))return false;
+ CameraPose p{};
+ return cameraPose(stage,p);
+}
 inline bool matches(const GameCameraFrame& stage,const GameCameraFrame& current,
                     uint64_t at,uint64_t ageMs=500){
  if(!stage.active||!current.active||!stage.epoch||stage.epoch!=current.epoch||
