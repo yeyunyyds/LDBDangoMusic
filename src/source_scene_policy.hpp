@@ -1,6 +1,16 @@
 #pragma once
 #include "depth_calibration_policy.hpp"
 namespace dango::source_scene_policy {
+// COM IUnknown identity values are only compared within the same validated
+// Source render invocation. No references survive beyond the probing call.
+struct SurfaceIdentity {
+ uintptr_t device=0,rt=0,ds=0;
+ bool valid()const{return device&&rt&&ds;}
+};
+inline bool sameSurfaces(const SurfaceIdentity& stage,const SurfaceIdentity& drawing){
+ return stage.valid()&&drawing.valid()&&stage.device==drawing.device&&
+        stage.rt==drawing.rt&&stage.ds==drawing.ds;
+}
 // The stage frame is not a reusable camera cache: the current Source view,
 // epoch, viewport and render invocation must agree before it can drive A2V.
 inline bool matches(const GameCameraFrame& stage,const GameCameraFrame& current,
