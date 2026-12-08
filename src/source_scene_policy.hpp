@@ -7,9 +7,16 @@ struct SurfaceIdentity {
  uintptr_t device=0,rt=0,ds=0;
  bool valid()const{return device&&rt&&ds;}
 };
+enum class SurfaceMatch : unsigned {Match,Missing,Device,RenderTarget,DepthStencil};
+inline SurfaceMatch classifySurfaces(const SurfaceIdentity& stage,const SurfaceIdentity& drawing){
+ if(!stage.valid()||!drawing.valid())return SurfaceMatch::Missing;
+ if(stage.device!=drawing.device)return SurfaceMatch::Device;
+ if(stage.rt!=drawing.rt)return SurfaceMatch::RenderTarget;
+ if(stage.ds!=drawing.ds)return SurfaceMatch::DepthStencil;
+ return SurfaceMatch::Match;
+}
 inline bool sameSurfaces(const SurfaceIdentity& stage,const SurfaceIdentity& drawing){
- return stage.valid()&&drawing.valid()&&stage.device==drawing.device&&
-        stage.rt==drawing.rt&&stage.ds==drawing.ds;
+ return classifySurfaces(stage,drawing)==SurfaceMatch::Match;
 }
 // The stage frame is not a reusable camera cache: the current Source view,
 // epoch, viewport and render invocation must agree before it can drive A2V.
