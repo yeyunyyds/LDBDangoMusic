@@ -561,6 +561,20 @@ void worldFollowSummary(int level,const char* reason) noexcept {
  try{
  std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ)+" f7_capture="+std::to_string(source_scene::captures.load())+" f7_use="+std::to_string(source_scene::consumed.load())+" f7_miss="+std::to_string(source_scene::misses.load())+" f7_fail="+std::to_string(source_scene::failures.load())+" f7_surface_miss="+std::to_string(source_scene::surfaceMisses.load())+" glyph_projected="+std::to_string(followWorld.projectedQuads)+" glyph_on_screen="+std::to_string(followWorld.onscreenQuads)+" glyph_submitted="+std::to_string(followWorld.submittedQuads)+" glyph_rejected="+std::to_string(followWorld.geometryRejects)+" glyph_draw_fail="+std::to_string(followWorld.drawFailures)+" glyph_empty="+std::to_string(followWorld.emptyDraws);
  logger(level,line.c_str());
+ // Matrix capture and framebuffer identity are independent stages; give each
+ // its own bounded summary so a no-lyric log identifies the blocking gate.
+ std::string detail=std::string("WorldFollow F7 provenance ")+reason+
+  " matrix="+std::to_string(source_scene::captures.load())+
+  " depth_pair="+std::to_string(source_scene::surfaceCaptures.load())+
+  " probe_miss="+std::to_string(source_scene::surfaceProbeMisses.load())+
+  " no_stage="+std::to_string(source_scene::noStage.load())+
+  " camera_miss="+std::to_string(source_scene::cameraMismatch.load())+
+  " unbound="+std::to_string(source_scene::unboundSurface.load())+
+  " dev_miss="+std::to_string(source_scene::deviceMismatch.load())+
+  " rt_miss="+std::to_string(source_scene::rtMismatch.load())+
+  " ds_miss="+std::to_string(source_scene::dsMismatch.load())+
+  " depth_range_miss="+std::to_string(source_scene::depthRangeMismatch.load());
+ logger(level,detail.c_str());
  }catch(...){}
 }
 void worldFollowLogStop() noexcept {if(worldFollowLogActive){worldFollowSummary(plugin_log::Info,"inactive");worldFollowLogActive=false;}worldFollowCalibrated=worldFollowEverCalibrated=false;}
