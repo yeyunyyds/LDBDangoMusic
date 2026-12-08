@@ -19,10 +19,15 @@ inline thread_local IDirect3DStateBlock9* block=nullptr;
 inline thread_local IDirect3DDevice9* blockOwner=nullptr;
 inline thread_local unsigned width=0,height=0,maxTargets=0;
 inline thread_local bool attempted=false,handled=false,busy=false,occlusion=true;
+// Legacy shader sampling is a *recovery* path when the current F7 stage is
+// unavailable. Once stage projection is verified, avoid repeated indexed draw
+// interception and cViewProj scans while the scene is stable.
+inline thread_local bool needsLegacySample=true;
+inline void noteSceneProjection(bool valid){needsLegacySample=!valid;}
 inline thread_local uint64_t frames=0,hits=0,success=0,verified=0,missing=0,conflicts=0;
 inline Draw draw=nullptr;
 inline void disarm(){armed.store(nullptr,std::memory_order_release);}
-inline void release(){disarm();if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;width=height=maxTargets=0;attempted=handled=false;}
+inline void release(){disarm();needsLegacySample=true;if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;width=height=maxTargets=0;attempted=handled=false;}
 inline bool hdr(D3DFORMAT f){return f==D3DFMT_A16B16G16R16F||f==D3DFMT_A32B32G32R32F||f==D3DFMT_A2R10G10B10||f==D3DFMT_A2B10G10R10;}
 inline bool setup(IDirect3DDevice9* d){
  bool ok=true;auto c=[&](HRESULT hr){if(FAILED(hr))ok=false;};
@@ -62,7 +67,7 @@ inline HRESULT WINAPI indexed(IDirect3DDevice9* d,D3DPRIMITIVETYPE type,INT base
  if(SUCCEEDED(hr)&&armed.load(std::memory_order_acquire)==d&&renderThread.load()==GetCurrentThreadId()&&!attempted&&!busy&&depth_calibration::sampling){lifetime::Guard lease;if(lease){try{depth_calibration::observe(d,width,height);}catch(...){}}}
  return hr;
 }
-inline bool arm(IDirect3DDevice9* d,Draw fn,bool z){
+inline bool arm(IDirect3DDevice9* d,Draw fn,bool z,bool stageInstalled=false){
  disarm();attempted=handled=false;if(!d||fault.load())return false;
  if(installed!=d){if(!l4npresent::patch(l4npresent::runtime(),d,47,reinterpret_cast<void*>(&viewport)))return false;installed=d;}
  if(blockOwner!=d){release();blockOwner=d;}
@@ -77,7 +82,8 @@ inline bool arm(IDirect3DDevice9* d,Draw fn,bool z){
  const auto now=GetTickCount64();const auto& profile=depth_calibration::profile;
  const bool ready=profile.ready(now);
  const bool audit=frames%120==0||(ready&&now-profile.tick>5000&&frames%30==0);
- const bool sample=!ready||depth_calibration::forceSample||audit;
+ const bool sample=(!stageInstalled||needsLegacySample)&&
+                   (!ready||depth_calibration::forceSample||audit);
  depth_calibration::begin(sample);if(sample)++depth_calibration::sampledFrames;
  renderThread.store(GetCurrentThreadId());armed.store(d,std::memory_order_release);return true;
 }
