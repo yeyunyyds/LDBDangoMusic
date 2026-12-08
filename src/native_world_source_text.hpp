@@ -123,6 +123,18 @@ inline std::string profileIssue(uintptr_t client,uintptr_t material,void* materi
   const void* actual=table[method.index];
   const uintptr_t expected=material+method.rva;
   if(uintptr_t(actual)!=expected){
+   // The game's L4N runtime replaces this virtual entry. In mode 5 only,
+   // preserve that verified virtual dispatch instead of bypassing the hook.
+   // Never accept unowned/private pointers, unknown modules, or other slots.
+   if(method.index==createTextureSlot){
+    auto l4n=GetModuleHandleW(L"left4neko.dll");
+    if(l4n&&owns(actual,l4n)&&executable(actual)&&
+       executable(reinterpret_cast<const void*>(expected))){
+     l4nTextureHook=true;
+     log("NativeText N4-C.2: L4N owns slot 79; using existing L4N dispatch (experimental)");
+     continue;
+    }
+   }
    std::string owner=targetOwner(actual);
    return std::string("CMaterialSystem::")+method.name+" vtable slot "+
     std::to_string(method.index)+" differs; owner="+owner+" (native calls refused)";
@@ -162,6 +174,8 @@ struct GpuPage{
 inline AtlasLayoutCache atlas;
 inline std::vector<std::unique_ptr<GpuPage>> gpuPages;
 inline bool refused=false;
+// N4-C.2: Experimental, narrowly scoped L4N vtable compatibility path.
+inline bool l4nTextureHook=false;
 inline bool validated=false;
 inline uintptr_t clientBase=0,materialBase=0;inline void* materialSystem=nullptr;
 inline bool initialize(uintptr_t client,uintptr_t material,void* nativeMaterial){
@@ -185,6 +199,16 @@ inline bool createPage(unsigned n){
  page.name="dangomusic/native_world_"+std::to_string(GetCurrentProcessId())+"_"+std::to_string(n);
  page.matName="dangomusic/native_material_"+std::to_string(GetCurrentProcessId())+"_"+std::to_string(n);
  auto makeTexture=reinterpret_cast<CreateTex>(materialBase+createTextureFn);
+ if(l4nTextureHook){
+  // Re-check the exact vtable owner before invoking any third-party wrapper.
+  auto vt=*reinterpret_cast<void***>(materialSystem);
+  auto l4n=GetModuleHandleW(L"left4neko.dll");
+  if(!readable(vt,(createTextureSlot+1)*sizeof(void*))||!l4n||
+     !owns(vt[createTextureSlot],l4n)||!executable(vt[createTextureSlot])){
+   fail(2,"L4N texture virtual slot changed since validation");return false;
+  }
+  makeTexture=reinterpret_cast<CreateTex>(vt[createTextureSlot]);
+ }
  constexpr int flags=0x4|0x8|0x100|0x800|0x2000|0x40000;
  page.texture=makeTexture(materialSystem,page.name.c_str(),"Other",1024,1024,12,flags);
  if(!checkTextureObject(page.texture)){fail(2,"CreateProceduralTexture returned an incompatible ITexture");return false;}
@@ -247,7 +271,7 @@ inline void release(){
     reinterpret_cast<Release>(vt[textureReleaseSlot])(page.texture);
   }
  }
- gpuPages.clear();atlas.reset();refused=validated=false;fatalRefusal=false;clientBase=materialBase=0;materialSystem=nullptr;lastFailure=-1;
+ gpuPages.clear();atlas.reset();refused=validated=l4nTextureHook=false;fatalRefusal=false;clientBase=materialBase=0;materialSystem=nullptr;lastFailure=-1;
 }
 inline bool meshBatch(void* ctx,bool queued,unsigned pageIndex,const std::vector<TextQuad>& quads,size_t first,size_t count){
  if(!count||pageIndex>=gpuPages.size()||!gpuPages[pageIndex]||!gpuPages[pageIndex]->initialized||count>64)return false;

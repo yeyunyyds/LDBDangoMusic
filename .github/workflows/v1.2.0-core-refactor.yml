@@ -1,7 +1,7 @@
-name: Native World Renderer N4-C.1 uniquely identified
+name: Native World Renderer N4-C.2 L4N texture-slot experiment
 on:
   push:
-    branches: [experiment/v1.2.1-native-world]
+    branches: [experiment/v1.2.1-native-world-l4n]
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,14 +30,14 @@ jobs:
         run: bash scripts/build-mingw.sh
       - name: Verify integrated ABCD binary identity
         run: |
-          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b; assert b'N4C1-PROFILE-DETAIL-20261207-FULL-CI' in b; assert b'source create-material/texture or KeyValues ABI fingerprint mismatch' not in b"
+          python3 -c "from pathlib import Path; b=Path('build/L4D2DangoMusic.dll').read_bytes(); assert b'Build flavor: v1.2.0 ABCD active' in b; assert b'Native batch active:' in b; assert b'Native spatial active:' in b; assert b'Native shadow tick:' not in b; assert b'N4C2-L4N-SLOT79-20261208-EXPERIMENT' in b; assert b'source create-material/texture or KeyValues ABI fingerprint mismatch' not in b"
       - name: Print unique build hash
         run: |
           sha256sum build/L4D2DangoMusic.dll
-          grep -a -o 'N4C1-PROFILE-DETAIL-20261207-FULL-CI' build/L4D2DangoMusic.dll
+          grep -a -o 'N4C2-L4N-SLOT79-20261208-EXPERIMENT' build/L4D2DangoMusic.dll
       - uses: actions/upload-artifact@v4
         with:
-          name: DangoMusic-NativeWorld-N4C1-PROFILE-DETAIL-x86
+          name: DangoMusic-NativeWorld-N4C2-L4N-SLOT79-x86
           path: build/L4D2DangoMusic.dll
           if-no-files-found: error
   native-fixtures:
