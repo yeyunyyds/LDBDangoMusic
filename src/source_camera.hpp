@@ -97,7 +97,7 @@ inline void connect(){
  if(!replace(ShutdownSlot,reinterpret_cast<void*>(originalShutdown),reinterpret_cast<void*>(&shutdownHook))){reason=8;log("Source Shutdown hook install failed");return;}
  if(!replace(LevelShutdownSlot,reinterpret_cast<void*>(originalLevelShutdown),reinterpret_cast<void*>(&levelHook))){replace(ShutdownSlot,reinterpret_cast<void*>(&shutdownHook),reinterpret_cast<void*>(originalShutdown));reason=8;log("Source LevelShutdown hook install failed");return;}
  if(!replace(RenderSlot,reinterpret_cast<void*>(originalRender),reinterpret_cast<void*>(&renderHook))){replace(ShutdownSlot,reinterpret_cast<void*>(&shutdownHook),reinterpret_cast<void*>(originalShutdown));replace(LevelShutdownSlot,reinterpret_cast<void*>(&levelHook),reinterpret_cast<void*>(originalLevelShutdown));reason=8;log("Source View_Render hook install failed");return;}
- hooked=true;reason=6;log("Source camera installed: verified VClient016 View_Render[25], VEngineClient013 matrices[37,38] (experimental)");
+ hooked=true;reason=6;log("Source camera installed: verified VClient016 View_Render[25], VEngineClient013 matrices[37,38]");
 }
 inline void stop(){if(hooked&&readable(table,(RenderSlot+1)*sizeof(void*))){replace(RenderSlot,reinterpret_cast<void*>(&renderHook),reinterpret_cast<void*>(originalRender));replace(LevelShutdownSlot,reinterpret_cast<void*>(&levelHook),reinterpret_cast<void*>(originalLevelShutdown));replace(ShutdownSlot,reinterpret_cast<void*>(&shutdownHook),reinterpret_cast<void*>(originalShutdown));}hooked=false;}
 }
