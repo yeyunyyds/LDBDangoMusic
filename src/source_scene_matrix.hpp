@@ -162,12 +162,16 @@ inline bool get(IDirect3DDevice9* device,uintptr_t rt,uintptr_t ds,
  const source_scene_policy::SurfaceIdentity drawing{
   reinterpret_cast<uintptr_t>(device),rt,ds
  };
- if(!source_scene_policy::sameSurfaces(latest.surfaces,drawing)){
+ const auto match=source_scene_policy::classifySurfaces(latest.surfaces,drawing);
+ if(match!=source_scene_policy::SurfaceMatch::Match){
   ++misses;++surfaceMisses;
-  if(!latest.surfaces.valid()||!drawing.valid())++unboundSurface;
-  else if(latest.surfaces.device!=drawing.device)++deviceMismatch;
-  else if(latest.surfaces.rt!=drawing.rt)++rtMismatch;
-  else if(latest.surfaces.ds!=drawing.ds)++dsMismatch;
+  switch(match){
+   case source_scene_policy::SurfaceMatch::Missing:++unboundSurface;break;
+   case source_scene_policy::SurfaceMatch::Device:++deviceMismatch;break;
+   case source_scene_policy::SurfaceMatch::RenderTarget:++rtMismatch;break;
+   case source_scene_policy::SurfaceMatch::DepthStencil:++dsMismatch;break;
+   case source_scene_policy::SurfaceMatch::Match:break;
+  }
   return false;
  }
  out=latest.frame;++consumed;return true;
