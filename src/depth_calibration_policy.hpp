@@ -77,10 +77,13 @@ struct ProjectionKey {
 struct ProjectionProfile {
  ProjectionKey key{};Projection input{},scene{};unsigned confirmations=0;uint64_t tick=0,lastFrame=0;
  void reset(){*this={};}
- bool ready(uint64_t now)const{return confirmations>=2&&now>=tick&&now-tick<=20000;}
+ // A verified projection stores only lens coefficients, not an old camera view.
+ // Preserve it through a temporary failure to observe a suitable scene shader,
+ // while auditing periodically and enforcing the same framebuffer/epoch/FOV.
+ bool ready(uint64_t now)const{return confirmations>=2&&now>=tick&&now-tick<=120000;}
  bool learn(const Matrix4& current,const Matrix4& observed,const CameraPose& pose,const ProjectionKey& k,uint64_t now,uint64_t frame){
   Projection src{},dst{};
-  if(!k.rt||!k.ds||!projection(current,src)||!projection(observed,dst)||!sceneCompatible(observed,current,pose)){reset();return false;}
+  if(!k.rt||!k.ds||!projection(current,src)||!projection(observed,dst)||!sceneCompatible(observed,current,pose))return false;
   auto m=rebuild(current,src,dst);auto delta=compare(observed,m,pose);
   if(delta.valid!=9||delta.xy>.0005f||delta.z>.0001f){reset();return false;}
   bool related=key==k&&confirmations&&now>=tick&&now-tick<=20000&&sameProjection(scene,dst)&&(sameProjection(input,src)||sameProjection(scene,src)||sameProjection(input,scene));
