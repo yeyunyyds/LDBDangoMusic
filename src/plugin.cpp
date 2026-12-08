@@ -549,7 +549,7 @@ struct FollowWorld {
  LyricLifecycle life;world_follow::Heading heading;
  std::shared_ptr<const Config> settingsRef;
  uint64_t generation=0,tick=0,sceneMatrices=0,rejectedMatrices=0,rebuiltMatrices=0,unavailableMatrices=0,auditChecks=0,auditResets=0;
- uint64_t projectedQuads=0,submittedQuads=0,geometryRejects=0,drawFailures=0,emptyDraws=0;
+ uint64_t projectedQuads=0,onscreenQuads=0,submittedQuads=0,geometryRejects=0,drawFailures=0,emptyDraws=0;
  float maxAuditXY=0,maxAuditZ=0;uint32_t epoch=0;
  bool ready=false,preview=false;int layout=-1;uint64_t revision=~uint64_t(0);
  void reset(){ready=false;quads.clear();entries.clear();life.reset();heading.reset();settingsRef.reset();layout=-1;}
@@ -559,7 +559,7 @@ struct FollowWorld {
 void worldFollowSummary(int level,const char* reason) noexcept {
  if(!logger||!plugin_log::allowed(level,plugin_log::debugEnabled()))return;
  try{
- std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ)+" f7_capture="+std::to_string(source_scene::captures.load())+" f7_use="+std::to_string(source_scene::consumed.load())+" f7_miss="+std::to_string(source_scene::misses.load())+" f7_fail="+std::to_string(source_scene::failures.load())+" f7_surface_miss="+std::to_string(source_scene::surfaceMisses.load())+" glyph_projected="+std::to_string(followWorld.projectedQuads)+" glyph_submitted="+std::to_string(followWorld.submittedQuads)+" glyph_rejected="+std::to_string(followWorld.geometryRejects)+" glyph_draw_fail="+std::to_string(followWorld.drawFailures)+" glyph_empty="+std::to_string(followWorld.emptyDraws);
+ std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ)+" f7_capture="+std::to_string(source_scene::captures.load())+" f7_use="+std::to_string(source_scene::consumed.load())+" f7_miss="+std::to_string(source_scene::misses.load())+" f7_fail="+std::to_string(source_scene::failures.load())+" f7_surface_miss="+std::to_string(source_scene::surfaceMisses.load())+" glyph_projected="+std::to_string(followWorld.projectedQuads)+" glyph_on_screen="+std::to_string(followWorld.onscreenQuads)+" glyph_submitted="+std::to_string(followWorld.submittedQuads)+" glyph_rejected="+std::to_string(followWorld.geometryRejects)+" glyph_draw_fail="+std::to_string(followWorld.drawFailures)+" glyph_empty="+std::to_string(followWorld.emptyDraws);
  logger(level,line.c_str());
  }catch(...){}
 }
@@ -713,6 +713,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
    ++w.geometryRejects;continue;
   }
   ++w.projectedQuads;
+  if(world_follow::viewportOverlap(v,6,float(width),float(height)))++w.onscreenQuads;
   remapUV(v,6,q.im.uv);
   if(texture!=q.im.texture||vertices.size()+6>12288){flush();texture=q.im.texture;}
   if(!ok)break;vertices.insert(vertices.end(),v,v+6);
