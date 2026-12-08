@@ -30,8 +30,19 @@ inline thread_local bool needsLegacySample=true;
 inline void noteSceneProjection(bool valid){needsLegacySample=!valid;}
 inline thread_local uint64_t frames=0,hits=0,success=0,verified=0,missing=0,conflicts=0;
 inline Draw draw=nullptr;
+// F7 stage owns a separate reusable state block: no SetViewport interception,
+// shader sampling or D3D hook is required for its normal path.
+inline thread_local IDirect3DStateBlock9* stageBlock=nullptr;
+inline thread_local IDirect3DDevice9* stageOwner=nullptr;
+inline thread_local bool stageBusy=false;
+inline thread_local uint64_t stageAttempts=0,stageSubmitted=0,stageUnavailable=0;
+inline thread_local uint64_t stageTargetRejected=0,stageStateRejected=0,stageRestoreFailed=0;
+inline void releaseStage(){
+ if(stageBlock){stageBlock->Release();stageBlock=nullptr;}
+ stageOwner=nullptr;stageBusy=false;
+}
 inline void disarm(){armed.store(nullptr,std::memory_order_release);}
-inline void release(){disarm();needsLegacySample=true;if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;width=height=maxTargets=0;attempted=handled=false;}
+inline void release(){disarm();releaseStage();needsLegacySample=true;if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;width=height=maxTargets=0;attempted=handled=false;}
 inline bool hdr(D3DFORMAT f){return f==D3DFMT_A16B16G16R16F||f==D3DFMT_A32B32G32R32F||f==D3DFMT_A2R10G10B10||f==D3DFMT_A2B10G10R10;}
 inline bool setup(IDirect3DDevice9* d){
  bool ok=true;auto c=[&](HRESULT hr){if(FAILED(hr))ok=false;};
@@ -63,6 +74,73 @@ inline void candidate(IDirect3DDevice9* d,const D3DVIEWPORT9& next){
  auto restored=block->Apply();auto streamRestored=d->SetStreamSource(0,stream.p,offset,stride);
  if(FAILED(restored)||FAILED(streamRestored)||result==Result::RestoreFailed){fault=true;disarm();handled=true;return;}
  handled=result==Result::Handled;if(handled)++success;
+}
+// Called only from the verified F7 PostViewDrawScene callback, *after* its
+// native matrix and current device identity were validated. The original
+// Source engine callback has already run. Keep all D3D mutations inside the
+// captured state; DrawPrimitiveUP unbinds stream 0 so restore it explicitly.
+inline bool stageCandidate(IDirect3DDevice9* d,const GameCameraFrame& frame,
+                           Draw submit,bool depthTest){
+ ++stageAttempts;
+ if(!d||!submit||!frame.active||!frame.width||!frame.height||
+    stageBusy||fault.load(std::memory_order_acquire)){
+  ++stageUnavailable;return false;
+ }
+ D3DVIEWPORT9 vp{};
+ Ref<IDirect3DSurface9> rt,ds;
+ D3DSURFACE_DESC color{},depth{};
+ if(FAILED(d->GetViewport(&vp))||vp.X||vp.Y||
+    vp.Width!=frame.width||vp.Height!=frame.height||
+    std::abs(vp.MinZ)>.0001f||std::abs(vp.MaxZ-1.f)>.0001f||
+    FAILED(d->GetRenderTarget(0,&rt.p))||!rt.p||
+    FAILED(d->GetDepthStencilSurface(&ds.p))||!ds.p||
+    FAILED(rt.p->GetDesc(&color))||FAILED(ds.p->GetDesc(&depth))||
+    !hdr(color.Format)||color.Width!=frame.width||color.Height!=frame.height||
+    depth.Width!=frame.width||depth.Height!=frame.height||
+    color.MultiSampleType!=depth.MultiSampleType||
+    color.MultiSampleQuality!=depth.MultiSampleQuality){
+  ++stageTargetRejected;return false;
+ }
+ D3DCAPS9 caps{};
+ if(FAILED(d->GetDeviceCaps(&caps))||!caps.NumSimultaneousRTs){
+  ++stageTargetRejected;return false;
+ }
+ for(unsigned i=1;i<std::min<unsigned>(caps.NumSimultaneousRTs,4);++i){
+  Ref<IDirect3DSurface9> extra;
+  auto hr=d->GetRenderTarget(i,&extra.p);
+  if(extra.p||(FAILED(hr)&&hr!=D3DERR_NOTFOUND)){
+   ++stageTargetRejected;return false;
+  }
+ }
+ if(stageOwner!=d){releaseStage();stageOwner=d;}
+ if(!stageBlock&&(FAILED(d->CreateStateBlock(D3DSBT_ALL,&stageBlock))||!stageBlock)){
+  ++stageStateRejected;return false;
+ }
+ Ref<IDirect3DVertexBuffer9> stream;
+ UINT offset=0,stride=0;
+ if(FAILED(stageBlock->Capture())||
+    FAILED(d->GetStreamSource(0,&stream.p,&offset,&stride))){
+  ++stageStateRejected;return false;
+ }
+ struct BusyGuard{bool& flag;explicit BusyGuard(bool& f):flag(f){flag=true;}~BusyGuard(){flag=false;}} busyGuard(stageBusy);
+ occlusion=depthTest;
+ drawMayHaveIssued=false;
+ Result result=Result::Unavailable;
+ try{if(setup(d))result=submit(d,frame.width,frame.height);}
+ catch(...){
+  ++drawExceptions;
+  result=suppressFallbackAfterException(drawMayHaveIssued)
+      ?Result::Handled:Result::Unavailable;
+ }
+ const HRESULT restored=stageBlock->Apply();
+ const HRESULT streamRestored=d->SetStreamSource(0,stream.p,offset,stride);
+ if(FAILED(restored)||FAILED(streamRestored)||result==Result::RestoreFailed){
+  ++stageRestoreFailed;fault.store(true,std::memory_order_release);
+  disarm();handled=true;return false;
+ }
+ if(result!=Result::Handled){++stageUnavailable;return false;}
+ attempted=true;handled=true;++stageSubmitted;++success;
+ return true;
 }
 inline HRESULT WINAPI viewport(IDirect3DDevice9* d,const D3DVIEWPORT9* next){
  auto native=reinterpret_cast<HRESULT(WINAPI*)(IDirect3DDevice9*,const D3DVIEWPORT9*)>(l4npresent::original(d,47));if(!native)return E_FAIL;
