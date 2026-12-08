@@ -128,7 +128,7 @@ inline void __fastcall capture(void* self,void*,const void* view){
      !reinterpret_cast<BoolFn>(vt[InGameSlot])(engine)||
      reinterpret_cast<BoolFn>(vt[LoadingSlot])(engine))return;
   reinterpret_cast<SizeFn>(vt[ScreenSizeSlot])(engine,sw,sh);
-  if(x||y||w<64||h<64||w!=sw||h!=sh)return;
+  if(!source_scene_policy::primaryViewport(x,y,w,h,sw,sh))return;
   // Only a NEW PRIMARY view is allowed to replace or invalidate a primary
   // capture. If its camera probe fails, fail closed rather than reuse an
   // earlier primary capture from the same render invocation.
