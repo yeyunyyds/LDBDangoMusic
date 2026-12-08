@@ -29,12 +29,12 @@ def main():
         raise RuntimeError('Expected the integrated ABCD build, not a shadow or baseline DLL')
     if not args.variant:
         required = (
-            b'WorldFollow v1.2.1: F7 PostViewDrawScene',
-            b'WorldFollow F7 single-stage active',
-            b'WorldFollow A2V compatibility fallback',
+            b'WorldFollow v1.2.1: main-scene rendering with existing glyph atlas',
+            b'WorldFollow main-scene rendering active',
+            b'WorldFollow compatibility renderer active',
         )
         if any(marker not in blob for marker in required):
-            raise RuntimeError('Expected verified F7 single-stage world-follow build')
+            raise RuntimeError('Expected verified world-follow main-scene rendering build')
         if b'EXPERIMENT F7-single-stage' in blob:
             raise RuntimeError('Experimental F7 DLL cannot be published as stable')
     if b'DEPTH PROBE A/B1/B2' in blob:
