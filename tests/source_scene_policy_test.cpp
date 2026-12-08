@@ -30,11 +30,12 @@ int main(){
  assert(classifySurfaces(a,a)==SurfaceMatch::Match);
  auto bad=stage;bad.epoch++;assert(!source_scene_policy::matches(bad,src,110));
  bad=stage;bad.width=1280;assert(!source_scene_policy::matches(bad,src,110));
- bad=stage;bad.tick=1;assert(!source_scene_policy::matches(bad,src,700));
+ bad=stage;bad.tick=1;assert(!source_scene_policy::matches(bad,src,600));
  bad=stage;bad.worldToView[3]=120;bad.worldToClip[3]=120;
  assert(!source_scene_policy::matches(bad,src,110));
  bad=stage;bad.worldToClip[15]=100;
  assert(!source_scene_policy::matches(bad,src,110));
  assert(source_scene_policy::matches(stage,src,300)); // very slow same render
+ assert(source_scene_policy::matches(stage,src,600)); // 500ms current-frame limit
  assert(!source_scene_policy::matches(stage,src,650)); // beyond 500ms cap
 }
