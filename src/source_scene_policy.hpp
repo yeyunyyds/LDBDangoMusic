@@ -1,6 +1,12 @@
 #pragma once
 #include "depth_calibration_policy.hpp"
 namespace dango::source_scene_policy {
+// A secondary Source PostViewDrawScene pass must never destroy a previously
+// accepted main-scene capture, even if it runs later in the same render.
+inline bool primaryViewport(int x,int y,int w,int h,int sw,int sh){
+ return x==0&&y==0&&w>=64&&h>=64&&w<=32768&&h<=32768&&
+        w==sw&&h==sh;
+}
 // COM IUnknown identity values are only compared within the same validated
 // Source render invocation. No references survive beyond the probing call.
 struct SurfaceIdentity {
