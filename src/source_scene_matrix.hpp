@@ -4,6 +4,7 @@
 #include "source_camera.hpp"
 #include "source_scene_policy.hpp"
 #include "plugin_lifetime.hpp"
+#include <d3d9.h>
 #include <mutex>
 #include <cstring>
 #if defined(_MSC_VER)
@@ -23,11 +24,50 @@ using SizeFn=void(__thiscall*)(void*,int&,int&);
 using BoolFn=bool(__thiscall*)(void*);
 inline std::mutex mutex;
 inline Stage original=nullptr;
-inline bool installed=false;
-inline std::atomic<bool> wanted{false};
-inline std::atomic<uint64_t> captures{0},failures{0},consumed{0},misses{0};
-struct Capture {GameCameraFrame frame{};uint64_t serial=0;DWORD thread=0;bool ready=false;};
+inline std::atomic<bool> installed{false},wanted{false};
+inline std::atomic<IDirect3DDevice9*> boundDevice{nullptr};
+inline std::atomic<DWORD> boundThread{0};
+inline std::atomic<uint64_t> captures{0},failures{0},consumed{0},misses{0},surfaceMisses{0};
+struct Capture {
+ GameCameraFrame frame{};
+ source_scene_policy::SurfaceIdentity surfaces{};
+ uint64_t serial=0;
+ DWORD thread=0;
+ bool ready=false;
+};
 inline thread_local Capture latest{};
+inline void bindDevice(IDirect3DDevice9* device){
+ boundThread.store(device?GetCurrentThreadId():0,std::memory_order_release);
+ boundDevice.store(device,std::memory_order_release);
+}
+// Probe the current COM identities, then release every reference before
+// returning. Never hold a D3D resource across Present, Reset, or shutdown.
+inline bool surfaces(IDirect3DDevice9* d,unsigned width,unsigned height,
+                     source_scene_policy::SurfaceIdentity& out){
+ if(!d)return false;
+ IDirect3DSurface9* rt=nullptr;IDirect3DSurface9* ds=nullptr;
+ IUnknown* xr=nullptr;IUnknown* xd=nullptr;
+ struct ReleaseAll {
+  IDirect3DSurface9*& rt;IDirect3DSurface9*& ds;
+  IUnknown*& xr;IUnknown*& xd;
+  ~ReleaseAll(){if(xd)xd->Release();if(xr)xr->Release();
+                 if(ds)ds->Release();if(rt)rt->Release();}
+ } cleanup{rt,ds,xr,xd};
+ D3DVIEWPORT9 vp{};D3DSURFACE_DESC color{},depth{};
+ if(FAILED(d->GetViewport(&vp))||vp.X||vp.Y||vp.Width!=width||vp.Height!=height||
+    FAILED(d->GetRenderTarget(0,&rt))||!rt||
+    FAILED(d->GetDepthStencilSurface(&ds))||!ds||
+    FAILED(rt->GetDesc(&color))||FAILED(ds->GetDesc(&depth))||
+    color.Width!=width||color.Height!=height||
+    depth.Width!=width||depth.Height!=height||
+    color.MultiSampleType!=depth.MultiSampleType||
+    color.MultiSampleQuality!=depth.MultiSampleQuality||
+    FAILED(rt->QueryInterface(IID_IUnknown,reinterpret_cast<void**>(&xr)))||!xr||
+    FAILED(ds->QueryInterface(IID_IUnknown,reinterpret_cast<void**>(&xd)))||!xd)return false;
+ out={reinterpret_cast<uintptr_t>(d),
+      reinterpret_cast<uintptr_t>(xr),reinterpret_cast<uintptr_t>(xd)};
+ return out.valid();
+}
 inline bool checkBytes(uintptr_t p,const unsigned char* bytes,size_t count){
  return readable(reinterpret_cast<void*>(p),count)&&!std::memcmp(reinterpret_cast<void*>(p),bytes,count);
 }
@@ -58,9 +98,13 @@ inline void __fastcall capture(void* self,void*,const void* view){
  // refuses new work. Guard its in-flight lifetime before any plugin state.
  lifetime::Guard lease;
  if(original)original(self,view);
- if(!lease||!installed||!wanted.load(std::memory_order_relaxed)||!hooked||renderScope!=1)return;
+ if(!lease||!installed.load(std::memory_order_acquire)||
+    !wanted.load(std::memory_order_relaxed)||!hooked||renderScope!=1)return;
  const auto clientBase=reinterpret_cast<uintptr_t>(clientModule),engineBase=reinterpret_cast<uintptr_t>(engineModule);
  if(returnAddress!=clientBase+returnRva)return;
+ // A failed new capture must not accidentally reuse an older image of the
+ // same View_Render invocation (e.g. a subview or a failed camera probe).
+ latest.ready=false;
  try{
   if(!readable(view,0xd0)||!readable(engine,sizeof(void*)))return;
   const auto b=static_cast<const unsigned char*>(view);int x=0,y=0,w=0,h=0,sw=0,sh=0;
@@ -78,21 +122,35 @@ inline void __fastcall capture(void* self,void*,const void* view){
   reinterpret_cast<MatrixFn>(engineBase+matrixRva)(render,view,&f.worldToView,&projection,&f.worldToClip,&pixels);
   CameraPose pose{};
   if(!usableCamera(f,f.tick,pose)){++failures;return;}
-  latest={f,renderSerial,GetCurrentThreadId(),true};
+  auto d=boundDevice.load(std::memory_order_acquire);
+  if(!d||GetCurrentThreadId()!=boundThread.load(std::memory_order_acquire)){
+   ++surfaceMisses;return;
+  }
+  source_scene_policy::SurfaceIdentity key{};
+  if(!surfaces(d,unsigned(w),unsigned(h),key)){++surfaceMisses;return;}
+  latest={f,key,renderSerial,GetCurrentThreadId(),true};
   ++captures;
  }catch(...){++failures;}
 }
-inline bool get(const GameCameraFrame& current,GameCameraFrame& out,uint64_t now){
- if(!installed||!hooked||renderScope!=1||!latest.ready||
-    latest.serial!=renderSerial||latest.thread!=GetCurrentThreadId()||
+inline bool get(IDirect3DDevice9* device,uintptr_t rt,uintptr_t ds,
+                const GameCameraFrame& current,GameCameraFrame& out,uint64_t now){
+ if(!installed.load(std::memory_order_acquire)||!hooked||renderScope!=1||
+    !latest.ready||latest.serial!=renderSerial||
+    latest.thread!=GetCurrentThreadId()||
     !source_scene_policy::matches(latest.frame,current,now)){
   ++misses;return false;
+ }
+ const source_scene_policy::SurfaceIdentity drawing{
+  reinterpret_cast<uintptr_t>(device),rt,ds
+ };
+ if(!source_scene_policy::sameSurfaces(latest.surfaces,drawing)){
+  ++misses;++surfaceMisses;return false;
  }
  out=latest.frame;++consumed;return true;
 }
 inline bool connect(){
  std::lock_guard<std::mutex> lock(mutex);
- if(installed)return true;
+ if(installed.load(std::memory_order_acquire))return true;
  if(!hooked||!clientModule||!engineModule)return false;
  const auto c=reinterpret_cast<uintptr_t>(clientModule),e=reinterpret_cast<uintptr_t>(engineModule);
  const unsigned char callsite[]={0x8b,0x03,0x8b,0x90,0x88,0,0,0,0x57,0x8b,0xcb,0xff,0xd2};
@@ -123,19 +181,19 @@ inline bool connect(){
    return false;
   }++done;
  }
- installed=true;
+ installed.store(true,std::memory_order_release);
  log("SourceScene F7 MATRIX: verified PostViewDrawScene[34] 3/3 tables; no native material or triangle hooks");
  return true;
 }
 inline void stop(){
  std::lock_guard<std::mutex> lock(mutex);
- if(installed&&clientModule){
+ if(installed.load(std::memory_order_acquire)&&clientModule){
   auto c=reinterpret_cast<uintptr_t>(clientModule);
   for(auto rva:viewTables){
    auto p=reinterpret_cast<void**>(c+rva)+slot;
    if(readable(p,sizeof(void*)))swap(p,reinterpret_cast<void*>(&capture),reinterpret_cast<void*>(original));
   }
  }
- installed=false;wanted=false;latest={};
+ installed.store(false,std::memory_order_release);wanted=false;bindDevice(nullptr);latest={};
 }
 }
