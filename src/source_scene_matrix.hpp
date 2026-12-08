@@ -39,6 +39,7 @@ inline std::atomic<uint64_t> depthRangeMismatch{0};
 // If an A2V viewport switch happens BEFORE the Source stage capture, the
 // supposed F7-first handoff cannot succeed for that render invocation.
 inline std::atomic<uint64_t> primaryViews{0},secondaryViews{0},a2vBeforeStage{0},stageAfterA2v{0};
+inline std::atomic<uint64_t> planningReuses{0};
 inline thread_local uint64_t earlyLookupSerial=0;
 struct Capture {
  GameCameraFrame frame{};
@@ -160,6 +161,18 @@ inline void __fastcall capture(void* self,void*,const void* view){
   }else{++surfaceProbeMisses;}
   latest=next;++captures;
  }catch(...){++failures;}
+}
+// Present-time lyric-layout planning may use the most recent verified F7
+// MAIN camera if VEngineClient's snapshot failed. This does NOT authorize a
+// D3D depth draw: get() still rechecks the live render serial and RT/DS.
+inline bool planningFrame(GameCameraFrame& out,uint32_t expectedEpoch,
+                          unsigned width,unsigned height,uint64_t now){
+ if(!installed.load(std::memory_order_acquire)||!wanted.load(std::memory_order_relaxed)||
+    !latest.ready||latest.thread!=GetCurrentThreadId()||
+    latest.serial!=renderSerial||
+    !source_scene_policy::stageMatchesRender(latest.frame,expectedEpoch,
+                                             width,height,now))return false;
+ out=latest.frame;++planningReuses;return true;
 }
 inline bool get(IDirect3DDevice9* device,uintptr_t rt,uintptr_t ds,
                 uint32_t expectedEpoch,unsigned expectedWidth,unsigned expectedHeight,
