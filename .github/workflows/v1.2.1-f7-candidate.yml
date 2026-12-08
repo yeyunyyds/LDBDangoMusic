@@ -45,8 +45,28 @@ jobs:
           assert b'EXPERIMENT F7-single-stage' not in b
           print('Validated F7 candidate x86 DLL SHA256:',hashlib.sha256(b).hexdigest())
           PY
+      - name: Validate release packaging without publishing
+        run: |
+          python3 scripts/package.py
+          cd build/packages
+          sha256sum -c *.sha256
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          archive=Path('L4D2DangoMusic-1.2.1-l4n.zip')
+          with zipfile.ZipFile(archive) as z:
+              assert set(z.namelist()) == {
+                  'README.md',
+                  'bin/neko/plugins/L4D2DangoMusic.dll',
+                  'bin/neko/plugins/L4D2DangoMusic/config.json',
+              }
+          print('F7 release candidate package verified')
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: L4D2DangoMusic-v1.2.1-F7-candidate-x86
-          path: build/L4D2DangoMusic.dll
+          path: |
+            build/L4D2DangoMusic.dll
+            build/packages/*.zip
+            build/packages/*.sha256
           if-no-files-found: error
