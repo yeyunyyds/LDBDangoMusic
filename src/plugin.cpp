@@ -787,8 +787,8 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  return Result::Handled;
 }
 
-// Experimental F7 single-stage renderer. The existing Present path still
-// creates glyph textures/layout; this callback changes ONLY the draw timing.
+// Verified F7 single-stage world-lyric renderer. Present owns glyph textures
+// and layout; this callback only submits the prepared world quads.
 // The real Source frame and depth buffer are checked before this entry.
 bool drawF7Stage(IDirect3DDevice9* dev,const GameCameraFrame& frame) noexcept {
  try{
@@ -1071,9 +1071,8 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  if(!chosen.ready&&cfg.autoFollow.enabled){auto automatic=std::atomic_load(&source_entities::automaticRequest);chosenRequest=*automatic;chosenFrame=std::atomic_load(&source_entities::automaticSnapshot);chosen=follow::resolve(*chosenFrame,chosenRequest,gameFrame.epoch,uint64_t(now()));if(!chosen.ready){auto full=std::atomic_load(&source_entities::snapshot);if(full->epoch==gameFrame.epoch&&uint64_t(now())>=full->tick&&uint64_t(now())-full->tick<=600&&automatic->enabled){chosen=follow::pose(*full,automatic->handle);chosenFrame=full;}}automaticChosen=chosen.ready;}
  if(chosen.ready){auto actor=follow::find(*chosenFrame,follow::effectiveHandle(*chosenFrame,chosenRequest));if(actor&&!autofollow::alive(*actor))chosen.ready=false;}
  bool entityValid=cameraGood&&chosen.ready;const bool cinematicRoute=externalCameraActive.load()&&cfg.cinematicLyrics&&!preview;const bool worldSample=worldFollowPreview.load();const bool followRoute=worldSample||(cfg.enabled&&cfg.worldFollow&&!preview&&!followPositionPreview.load()&&!cinematicRoute&&!wallMode);
- // Planning is independent of the old global camera. The F7 stage can
- // generate the existing glyph layout without granting depth-draw authority.
- // Early A2V will still verify fresh stage + actual RT/DS before painting.
+ // A verified F7 snapshot may supply a camera for lyric layout when the
+ // old global camera is unavailable. Actual drawing validates the live RT/DS.
  GameCameraFrame f7PlanCamera{};
  const bool f7Plan=followRoute&&!cameraGood&&
   source_scene::planningFrame(f7PlanCamera,source_camera::epoch,
@@ -1185,10 +1184,13 @@ HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
  depth_calibration::begin(false);
  followWorld.clearPlan();worldFrameDevice=frame->device;
  if(worldFollowLogActive){
-  const bool calibrated=depth_calibration::profile.ready(GetTickCount64());
-  if(calibrated!=worldFollowCalibrated){
-   if(logger)logger(calibrated?plugin_log::Info:plugin_log::Warning,calibrated?(worldFollowEverCalibrated?"WorldFollow scene projection recalibrated":"WorldFollow scene projection calibrated"):"WorldFollow scene projection invalidated");
-   worldFollowCalibrated=calibrated;if(calibrated)worldFollowEverCalibrated=true;
+  // The old projection-calibration path is relevant only when F7 cannot hook.
+  if(!source_scene::installed.load(std::memory_order_acquire)){
+   const bool calibrated=depth_calibration::profile.ready(GetTickCount64());
+   if(calibrated!=worldFollowCalibrated){
+    if(logger)logger(calibrated?plugin_log::Info:plugin_log::Warning,calibrated?(worldFollowEverCalibrated?"WorldFollow scene projection recalibrated":"WorldFollow scene projection calibrated"):"WorldFollow scene projection invalidated");
+    worldFollowCalibrated=calibrated;if(calibrated)worldFollowEverCalibrated=true;
+   }
   }
   if(plugin_log::debugEnabled()){
    static uint64_t last=0;auto tick=GetTickCount64();
@@ -1212,14 +1214,14 @@ void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
  try{
   if(outcome==l4npresent::Drawn&&followWorld.ready&&!lifetime::closing.load()){
    if(source_scene::installed.load(std::memory_order_acquire)){
-    // F7 is the ONLY world-lyric draw stage on this experimental branch.
+    // F7 is the sole world-lyric stage whenever the verified hook is installed.
     // Screen fallback still follows the existing handled/missing timer.
     // Reset after Present has consumed the previous frame's draw status.
     world_follow::disarm();
     world_follow::attempted=world_follow::handled=false;
-    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow F7-single-stage experimental active");}
+    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow F7 single-stage active");}
    }else if(world_follow::arm(worldFrameDevice,&drawFollowWorld,cfg.worldFollowOcclusion,false)){
-    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow legacy A2V (F7 not installed)");}
+    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow A2V compatibility fallback (F7 unavailable)");}
    }else{
     static bool reported=false;
     if(!reported){reported=true;if(logger)logger(plugin_log::Warning,"WorldFollow backend unavailable; screen fallback remains configured");}
@@ -2043,8 +2045,7 @@ public:
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.1 ABCD active");
- note("Build flavor: v1.2.1 WORLD FOLLOW A2V production calibrated projection");
- note("Build fix: EXPERIMENT F7-single-stage PostViewDrawScene -> existing D3D9 glyph atlas (NO extra Source material hooks)");
+ note("WorldFollow v1.2.1: F7 PostViewDrawScene -> D3D9 glyph atlas; A2V fallback if F7 unavailable");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
