@@ -14,6 +14,13 @@ int main(){
  assert(legacySamplingNeeded(true,true));
  assert(!legacySamplingNeeded(true,false));
  assert(!submittedAny(0)&&submittedAny(1)&&submittedAny(64));
+ struct Point{float x,y;};
+ Point visible[]={{-20,10},{20,10},{-20,30},{20,30}};
+ Point outside[]={{-100,10},{-20,10},{-100,30},{-20,30}};
+ assert(viewportOverlap(visible,4,1280,720));
+ assert(!viewportOverlap(outside,4,1280,720));
+ assert(!viewportOverlap(visible,0,1280,720));
+ assert(!viewportOverlap(visible,4,0,720));
  Heading h;GameCameraFrame f;f.epoch=1;CameraPose p{};p.forward={1,0,0};
  assert(h.update(f,p,100,350));auto a=h.panel(1,0,250,12),b=h.panel(1,1,250,12);
  assert(a.center.y>0&&b.center.y<0&&a.normal.x<-.9f);
