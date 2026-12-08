@@ -37,7 +37,7 @@ inline thread_local IDirect3DDevice9* stageOwner=nullptr;
 inline thread_local unsigned stageMaxTargets=0;
 inline thread_local bool stageBusy=false;
 inline thread_local uint64_t stageAttempts=0,stageSubmitted=0,stageUnavailable=0;
-inline thread_local uint64_t stageTargetRejected=0,stageStateRejected=0,stageRestoreFailed=0;
+inline thread_local uint64_t stageTargetRejected=0,stageFormatRejected=0,stageStateRejected=0,stageRestoreFailed=0;
 inline void releaseStage(){
  if(stageBlock){stageBlock->Release();stageBlock=nullptr;}
  stageOwner=nullptr;stageMaxTargets=0;stageBusy=false;
@@ -45,6 +45,25 @@ inline void releaseStage(){
 inline void disarm(){armed.store(nullptr,std::memory_order_release);}
 inline void release(){disarm();releaseStage();needsLegacySample=true;if(!block&&!blockOwner){attempted=handled=false;return;}depth_calibration::clear();if(block)block->Release();block=nullptr;blockOwner=nullptr;width=height=maxTargets=0;attempted=handled=false;}
 inline bool hdr(D3DFORMAT f){return f==D3DFMT_A16B16G16R16F||f==D3DFMT_A32B32G32R32F||f==D3DFMT_A2R10G10B10||f==D3DFMT_A2B10G10R10;}
+// HDR was an A2V SetViewport heuristic, not a requirement for a verified
+// native F7 PostViewDrawScene pass. Accept only conventional color targets.
+// Never draw into depth/stencil, bump, compressed or unknown formats.
+inline bool stageColorFormat(D3DFORMAT f){
+ switch(f){
+  case D3DFMT_A8R8G8B8:
+  case D3DFMT_X8R8G8B8:
+  case D3DFMT_A8B8G8R8:
+  case D3DFMT_X8B8G8R8:
+  case D3DFMT_A16B16G16R16F:
+  case D3DFMT_A32B32G32R32F:
+  case D3DFMT_A2R10G10B10:
+  case D3DFMT_A2B10G10R10:
+  case D3DFMT_R5G6B5:
+  case D3DFMT_A1R5G5B5:
+   return true;
+  default:return false;
+ }
+}
 inline bool setup(IDirect3DDevice9* d){
  bool ok=true;auto c=[&](HRESULT hr){if(FAILED(hr))ok=false;};
  c(d->SetVertexShader(nullptr));c(d->SetPixelShader(nullptr));c(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1));
@@ -96,11 +115,14 @@ inline bool stageCandidate(IDirect3DDevice9* d,const GameCameraFrame& frame,
     FAILED(d->GetRenderTarget(0,&rt.p))||!rt.p||
     FAILED(d->GetDepthStencilSurface(&ds.p))||!ds.p||
     FAILED(rt.p->GetDesc(&color))||FAILED(ds.p->GetDesc(&depth))||
-    !hdr(color.Format)||color.Width!=frame.width||color.Height!=frame.height||
+    color.Width!=frame.width||color.Height!=frame.height||
     depth.Width!=frame.width||depth.Height!=frame.height||
     color.MultiSampleType!=depth.MultiSampleType||
     color.MultiSampleQuality!=depth.MultiSampleQuality){
   ++stageTargetRejected;return false;
+ }
+ if(!stageColorFormat(color.Format)){
+  ++stageFormatRejected;return false;
  }
  if(stageOwner!=d){releaseStage();stageOwner=d;}
  if(!stageMaxTargets){
