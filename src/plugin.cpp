@@ -640,20 +640,35 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  if(frame.epoch!=w.epoch||!cameraFrameFresh(frame,matrixTick)||frame.width!=width||frame.height!=height)return Result::Unavailable;
  using namespace depth_calibration;
  ProjectionKey key{rtIdentity,dsIdentity,frame.epoch,width,height};
- if(ambiguous||overflow){profile.reset();forceSample=true;++w.rejectedMatrices;return Result::Unavailable;}
- if(matched){
-  if(!sceneCompatible(observed,frame.worldToClip,pose)){profile.reset();forceSample=true;++w.rejectedMatrices;return Result::Unavailable;}
+ if(ambiguous||overflow){
+  // Conflicting depth/target evidence is unsafe: never carry calibration
+  // into a rendering context that cannot be identified.
+  profile.reset();forceSample=true;++w.rejectedMatrices;return Result::Unavailable;
+ }
+ // Reuse a previously verified scene lens when the current shader sample
+ // belongs to another rendering pass. Reconstruct from CURRENT Source camera.
+ const bool sceneSample=matched&&sceneCompatible(observed,frame.worldToClip,pose);
+ if(sceneSample){
   Matrix4 predicted{};if(profile.reconstruct(frame.worldToClip,pose,key,matrixTick,predicted)){
    auto error=compare(observed,predicted,pose);++w.auditChecks;w.maxAuditXY=std::max(w.maxAuditXY,error.xy);w.maxAuditZ=std::max(w.maxAuditZ,error.z);
-   if(error.valid!=9||error.xy>.0005f||error.z>.0001f){profile.reset();++w.auditResets;}
+   if(error.valid!=9||error.xy>.0005f||error.z>.0001f)++w.auditResets;
   }
-  bool learned=profile.learn(frame.worldToClip,observed,pose,key,matrixTick,world_follow::frames);
+  // A single invalid learn result does not erase the earlier success.
+  const bool learned=profile.learn(frame.worldToClip,observed,pose,key,matrixTick,world_follow::frames);
   forceSample=!learned||!profile.ready(matrixTick);
   frame.worldToClip=observed;++w.sceneMatrices;
  }else{
   Matrix4 rebuilt{};
-  if(!profile.reconstruct(frame.worldToClip,pose,key,matrixTick,rebuilt)){profile.reset();forceSample=true;++w.unavailableMatrices;return Result::Unavailable;}
+  if(!profile.reconstruct(frame.worldToClip,pose,key,matrixTick,rebuilt)){
+   forceSample=true;++w.unavailableMatrices;
+   if(matched)++w.rejectedMatrices;
+   return Result::Unavailable;
+  }
   frame.worldToClip=rebuilt;++w.rebuiltMatrices;
+  if(matched)++w.rejectedMatrices;
+  // A cached success is safe for this *exact* target/FOV, so restore
+  // normal low-frequency auditing instead of sampling every frame.
+  forceSample=false;
  }
  // Validate the corrected matrix once, exactly as projectPanel previously did for every quad.
  CameraPose correctedPose;if(!cameraPose(frame,correctedPose))return Result::Unavailable;
@@ -664,13 +679,12 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  std::array<wall::Panel,3> panels{w.heading.panel(current->worldFollowLayout,0,current->worldFollowDistance,current->worldFollowTilt,current->worldFollowHeight,current->worldFollowX,current->worldFollowSpacing),w.heading.panel(current->worldFollowLayout,1,current->worldFollowDistance,current->worldFollowTilt,current->worldFollowHeight,current->worldFollowX,current->worldFollowSpacing),w.heading.panel(0,0,current->worldFollowDistance,0,current->worldFollowHeight,current->worldFollowX)};
 
  auto& vertices=followWorldVertices;vertices.clear();
- IDirect3DTexture9* texture=nullptr;bool ok=true,anyOnScreen=false;
+ IDirect3DTexture9* texture=nullptr;bool ok=true;
  auto flush=[&](){if(vertices.empty())return;if(FAILED(dev->SetTexture(0,texture))||FAILED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(vertices.size()/3),vertices.data(),sizeof(Vertex))))ok=false;vertices.clear();};
  for(const auto& q:w.quads){
   const float scale=current->worldFollowSize;auto panel=panels[q.slot<0?2:std::clamp(q.slot,0,1)];panel.center=panel.center+panel.right*(q.x*scale)+panel.up*(q.y*scale);
   auto r=panel.right,u=panel.up;panel.right=r*std::cos(q.angle)+u*std::sin(q.angle);panel.up=u*std::cos(q.angle)-r*std::sin(q.angle);panel.width=q.w*scale;panel.height=q.h*scale;
   Vertex v[6];if(!wallVertices(v,panel,frame,float(width),float(height),q.color,&correctedPose))continue;
-  if(world_follow::onScreenFootprint(v,6,float(width),float(height)))anyOnScreen=true;
   remapUV(v,6,q.im.uv);
   if(texture!=q.im.texture||vertices.size()+6>12288){flush();texture=q.im.texture;}
   if(!ok)break;vertices.insert(vertices.end(),v,v+6);
@@ -679,11 +693,6 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  // Partial submission cannot be safely undone without a scene copy. Suppress
  // duplicate late lyrics even if a draw fails; log once and retry next frame.
  if(!ok)checked(E_FAIL,27,"WorldFollow early draw");
- // No glyph was visible in the viewport despite a live lyric layout.
- // Mark the early path unavailable so late Present can preserve readability.
- // Partial or failed draws remain handled to avoid double-submitting text.
- if(ok&&!sample&&world_follow::recoverEmptyProjection(!w.quads.empty(),anyOnScreen,current->worldFollowFallback,pose.forward.z))
-  return Result::Unavailable;
  return Result::Handled;
 }
 
@@ -957,18 +966,8 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
   worldDrawn=true;
   auto& missingSince=worldFollowMissingSince;auto fallbackTick=uint64_t(now());
   if(world_follow::handled)missingSince=0;else if(!missingSince||fallbackTick<missingSince)missingSince=fallbackTick;
-  // Never wait for a continuous half-second outage: intermittent successful
-  // A2V probes previously reset the timer and could leave the screen blank.
-  // Present sees the preceding render frame's verified handled status.
-  const bool screenFallback=world_follow::fallback(world_follow::handled,cfg.worldFollowFallback)&&(display.metadata||display.lyrics);
-  if(screenFallback!=worldFollowFallbackLogged){
-   worldFollowFallbackLogged=screenFallback;
-   static thread_local uint64_t fallbackNoticeAt=0;
-   if(logger&&(!fallbackNoticeAt||fallbackTick-fallbackNoticeAt>=2000)){
-    fallbackNoticeAt=fallbackTick;
-    logger(screenFallback?plugin_log::Warning:plugin_log::Info,screenFallback?"WorldFollow screen fallback entered":"WorldFollow screen fallback left");
-   }
-  }
+  const bool screenFallback=world_follow::fallback(world_follow::handled,cfg.worldFollowFallback)&&fallbackTick-missingSince>=500&&(display.metadata||display.lyrics);
+  if(screenFallback!=worldFollowFallbackLogged){worldFollowFallbackLogged=screenFallback;if(logger)logger(screenFallback?plugin_log::Warning:plugin_log::Info,screenFallback?"WorldFollow screen fallback entered":"WorldFollow screen fallback left");}
   if(screenFallback){
    if(display.metadata)drawSongInfo(dev,*state,gameFrame,false,pose,float(desc.Width),float(desc.Height));
    if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),false,gameFrame,pose,float(desc.Width),float(desc.Height));
@@ -1896,6 +1895,7 @@ public:
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.1 ABCD active");
  note("Build flavor: v1.2.1 WORLD FOLLOW A2V production calibrated projection");
+ note("Build fix: v1.2.1 verified projection reuse across camera headings");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
