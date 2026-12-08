@@ -668,7 +668,12 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  using Result=world_follow::Result;auto& w=followWorld;auto current=std::atomic_load(&settings);auto music=std::atomic_load(&snapshot);
  const auto tick=uint64_t(now());
  const bool sample=w.preview;
- if(!w.ready||current!=w.settingsRef||tick<w.tick||tick-w.tick>150||w.preview!=worldFollowPreview.load())return Result::Unavailable;
+ // The native stage consumes the layout from the preceding Present.
+ // Bound staleness to one slow frame, rather than rejecting valid lyrics at
+ // <7 fps just because the old A2V path used a 150ms limit.
+ const uint64_t planMaxAge=f7DrawFrame?500u:150u;
+ if(!w.ready||current!=w.settingsRef||tick<w.tick||tick-w.tick>planMaxAge||
+    w.preview!=worldFollowPreview.load())return Result::Unavailable;
  if(!sample&&(!current->enabled||!current->worldFollow||!playbackAvailability(*music,tick).lyrics||music->generation!=w.generation||positionPreview.load()||wallPositionPreview.load()||followPositionPreview.load()||source_walls::enabled.load()||(externalCameraActive.load()&&current->cinematicLyrics)))return Result::Unavailable;
  // F7 FIRST: use the native main-scene view+clip matrix pair when its
  // Source render serial, viewport, thread, D3D target and depth all agree.
@@ -775,7 +780,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
 // The real Source frame and depth buffer are checked before this entry.
 bool drawF7Stage(IDirect3DDevice9* dev,const GameCameraFrame& frame) noexcept {
  try{
-  if(!dev||!followWorld.ready||f7DrawFrame||
+  if(!dev||!followWorld.ready||followWorld.quads.empty()||f7DrawFrame||
      world_follow::fault.load(std::memory_order_acquire)||
      source_camera::renderScope!=1)return false;
   const auto settingsNow=std::atomic_load(&settings);
