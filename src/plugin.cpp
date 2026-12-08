@@ -556,6 +556,9 @@ struct FollowWorld {
  void clearPlan(){ready=false;preview=false;quads.clear();settingsRef.reset();}
  void releaseStorage(){reset();std::vector<FollowWorldQuad>().swap(quads);std::vector<Entry>().swap(entries);}
 } followWorld;
+// Non-owning and stack-scoped: only set during a validated F7 main-scene
+// callback. Never publish borrowed glyph texture pointers to another thread.
+thread_local const GameCameraFrame* f7DrawFrame=nullptr;
 void worldFollowSummary(int level,const char* reason) noexcept {
  if(!logger||!plugin_log::allowed(level,plugin_log::debugEnabled()))return;
  try{
@@ -665,9 +668,10 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  using namespace depth_calibration;
  const auto matrixTick=uint64_t(now());
  GameCameraFrame frame{},stage{};CameraPose pose{};
- const bool authoritative=source_scene::get(dev,rtIdentity,dsIdentity,
-                                              source_camera::epoch,width,height,
-                                              stage,matrixTick);
+ const bool authoritative=f7DrawFrame!=nullptr||
+  source_scene::get(dev,rtIdentity,dsIdentity,
+                    source_camera::epoch,width,height,stage,matrixTick);
+ if(f7DrawFrame)stage=*f7DrawFrame;
  if(authoritative){
   if(!source_scene_policy::adoptStage(frame,pose,stage))return Result::Unavailable;
  }else if(!source_camera::currentRenderFrame(frame,&pose)){
@@ -757,6 +761,27 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  return Result::Handled;
 }
 
+// Experimental F7 single-stage renderer. The existing Present path still
+// creates glyph textures/layout; this callback changes ONLY the draw timing.
+// The real Source frame and depth buffer are checked before this entry.
+bool drawF7Stage(IDirect3DDevice9* dev,const GameCameraFrame& frame) noexcept {
+ try{
+  if(!dev||!followWorld.ready||f7DrawFrame||
+     world_follow::fault.load(std::memory_order_acquire)||
+     source_camera::renderScope!=1)return false;
+  const auto settingsNow=std::atomic_load(&settings);
+  if(!settingsNow->worldFollow&&!worldFollowPreview.load())return false;
+  if(frame.epoch!=followWorld.epoch)return false;
+  struct Scope {
+   const GameCameraFrame*& slot;
+   explicit Scope(const GameCameraFrame*& ref,const GameCameraFrame& frame)
+     :slot(ref){slot=&frame;}
+   ~Scope(){slot=nullptr;}
+  } scoped(f7DrawFrame,frame);
+  return world_follow::stageCandidate(dev,frame,&drawFollowWorld,
+                                      settingsNow->worldFollowOcclusion);
+ }catch(...){return false;}
+}
 void wallPositionedText(IDirect3DDevice9* dev,const wall::Panel& panel,const GameCameraFrame& camera,float width,float height,const std::string& text,const WallTextPosition& position,float maxHeight,DWORD color){
  auto im=image(dev,text);if(!im.texture)return;auto face=wallTextPanel(panel,position);face.width=panel.width*.9f*position.size*cfg.visual.metadataSize;face.height=face.width*im.height/std::max(im.width,1);
  if(face.height>panel.height*maxHeight*position.size*cfg.visual.metadataSize){face.width*=panel.height*maxHeight*position.size*cfg.visual.metadataSize/face.height;face.height=panel.height*maxHeight*position.size*cfg.visual.metadataSize;}wallQuad(dev,face,camera,width,height,im,color);
@@ -1147,9 +1172,20 @@ void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
  preparedPlan.reset();if(outcome==l4npresent::RestoreFailed)++restoreErrors;
  try{
   if(outcome==l4npresent::Drawn&&followWorld.ready&&!lifetime::closing.load()){
-   if(world_follow::arm(worldFrameDevice,&drawFollowWorld,cfg.worldFollowOcclusion,
-                         source_scene::installed.load(std::memory_order_acquire))){if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow active");}}
-   else{static bool reported=false;if(!reported){reported=true;if(logger)logger(plugin_log::Warning,"WorldFollow early backend unavailable; using configured fallback");}world_follow::release();worldFollowLogStop();}
+   if(source_scene::installed.load(std::memory_order_acquire)){
+    // F7 is the ONLY world-lyric draw stage on this experimental branch.
+    // Screen fallback still follows the existing handled/missing timer.
+    // Reset after Present has consumed the previous frame's draw status.
+    world_follow::disarm();
+    world_follow::attempted=world_follow::handled=false;
+    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow F7-single-stage experimental active");}
+   }else if(world_follow::arm(worldFrameDevice,&drawFollowWorld,cfg.worldFollowOcclusion,false)){
+    if(!worldFollowLogActive){worldFollowLogActive=true;note("WorldFollow legacy A2V (F7 not installed)");}
+   }else{
+    static bool reported=false;
+    if(!reported){reported=true;if(logger)logger(plugin_log::Warning,"WorldFollow backend unavailable; screen fallback remains configured");}
+    world_follow::release();worldFollowLogStop();
+   }
   }else{world_follow::release();worldFollowLogStop();}
  }catch(...){world_follow::release();worldFollowLogStop();}worldFrameDevice=nullptr;
 }
@@ -1969,11 +2005,11 @@ public:
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.1 ABCD active");
  note("Build flavor: v1.2.1 WORLD FOLLOW A2V production calibrated projection");
- note("Build fix: v1.2.1 Source F7 stage matrix -> A2V D3D9 existing glyphs (no native textures)");
+ note("Build fix: EXPERIMENT F7-single-stage PostViewDrawScene -> existing D3D9 glyph atlas (NO extra Source material hooks)");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
- started=load(pluginDirectory);if(!started){CloseHandle(renderOwner);renderOwner=nullptr;}source_camera::logger=note;if(started){source_camera::frameListener=captureSourceFeatures;source_camera::captureDemand=cameraCaptureNeeded;source_camera::shutdownListener=shutdownFromEngine;}}
+ started=load(pluginDirectory);if(!started){CloseHandle(renderOwner);renderOwner=nullptr;}source_camera::logger=note;if(started){source_camera::frameListener=captureSourceFeatures;source_camera::captureDemand=cameraCaptureNeeded;source_camera::shutdownListener=shutdownFromEngine;source_scene::stageConsumer.store(&drawF7Stage,std::memory_order_release);}}
  void OnModuleLoaded(const char* name,std::uintptr_t handle)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!name)return;std::string n(name);const bool client=n=="client"||n=="client.dll",engine=n=="engine"||n=="engine.dll";if(!client&&!engine)return;if(client)source_camera::clientModule=reinterpret_cast<HMODULE>(handle);if(engine)source_camera::engineModule=reinterpret_cast<HMODULE>(handle);source_camera::connect();source_scene::connect();}
  void OnGameLaunch()override{lifetime::Guard guard;if(!guard)return;start();if(!started)return;if(!source_camera::clientModule)source_camera::clientModule=GetModuleHandleW(L"client.dll");if(!source_camera::engineModule)source_camera::engineModule=GetModuleHandleW(L"engine.dll");source_camera::connect();source_scene::connect();}
  void OnD3DDeviceCreated(void* pointer,bool)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!pointer)return;
@@ -1983,7 +2019,7 @@ public:
  else note("Present Broker V1: DangoMusic attach failed, no competing hook installed");}
  // L4N's destructor path may be under Loader Lock. No waits, locks,
  // resource releases, cross-DLL calls, or worker destruction here.
- void requestStop() noexcept {lifetime::requestStop();source_scene::wanted=false;stopping=true;externalCameraTest=false;externalCameraActive=false;source_camera::frameListener=nullptr;}
+ void requestStop() noexcept {lifetime::requestStop();source_scene::stageConsumer.store(nullptr,std::memory_order_release);source_scene::wanted=false;stopping=true;externalCameraTest=false;externalCameraActive=false;source_camera::frameListener=nullptr;}
  // Normal Source Shutdown / explicit export, outside Loader Lock.
  void stop(){
   requestStop();if(stopStarted.exchange(true))return;wake.notify_all();
