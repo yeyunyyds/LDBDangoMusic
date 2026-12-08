@@ -3,6 +3,15 @@
 using namespace dango;
 // No game process required: F7 matrix provenance / same-view guard.
 int main(){
+ using source_scene_policy::primaryViewport;
+ assert(primaryViewport(0,0,1920,1080,1920,1080));
+ assert(!primaryViewport(10,0,1910,1080,1920,1080));
+ assert(!primaryViewport(0,10,1920,1070,1920,1080));
+ assert(!primaryViewport(0,0,1024,768,1920,1080));
+ assert(!primaryViewport(0,0,0,0,1920,1080));
+ assert(!primaryViewport(0,0,32769,1080,32769,1080));
+ // A secondary view may follow a primary capture. It must leave the
+ // primary snapshot intact, not invalidate it before viewport filtering.
  GameCameraFrame src{},stage{};
  src.active=stage.active=1;src.epoch=stage.epoch=7;
  src.width=stage.width=1920;src.height=stage.height=1080;
