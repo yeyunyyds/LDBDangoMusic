@@ -1,6 +1,6 @@
 # L4D2DangoMusic
 
-> 当前已发布稳定版：[v1.2.0](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.0)。v1.2.1 的 F7 单时序世界歌词已通过实验版构建、回归测试及单机实测，目前正在候选版收敛，**尚未正式发布**；详见 [v1.2.1 说明](docs/releases/v1.2.1.md)。[菜单使用说明](docs/menu-navigation-preview.md)
+> 当前稳定版：[v1.2.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.1)。本版采用经实测验证的 F7 单时序世界跟随歌词，修复特定视角下字幕消失问题；见 [v1.2.1 更新说明](docs/releases/v1.2.1.md) 与 [菜单使用说明](docs/menu-navigation-preview.md)。
 
 为《求生之路 2》（Left 4 Dead 2）提供音乐歌词显示的 L4N 插件。通过兼容 LX / BLF 的本地音乐 API 获取播放进度和歌词，在游戏中呈现带逐字动画的歌词，并支持世界空间定位、歌名与作者显示以及游戏内调节。
 
@@ -53,9 +53,9 @@
 
 ## 安装
 
-[下载当前正式版 v1.2.0](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.2.0/L4D2DangoMusic-1.2.0-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.0)
+[下载正式版 v1.2.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.2.1/L4D2DangoMusic-1.2.1-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.1)
 
-> v1.2.1 当前为 F7 单时序候选版，实验版已构建并通过实机验证；正式发布前需通过候选版 CI 和最终复测。
+> 升级时保留现有 `config.json`。世界跟随歌词默认关闭；如需该功能，在插件菜单中开启。
 
 安装压缩包内仅包含 **bin 文件夹和 README.md**，不附带源码、构建工具、测试程序或额外依赖。
 
