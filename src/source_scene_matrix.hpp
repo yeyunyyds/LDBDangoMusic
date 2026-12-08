@@ -62,8 +62,14 @@ inline bool surfaces(IDirect3DDevice9* d,unsigned width,unsigned height,
                  if(ds)ds->Release();if(rt)rt->Release();}
  } cleanup{rt,ds,xr,xd};
  D3DVIEWPORT9 vp{};D3DSURFACE_DESC color{},depth{};
- if(FAILED(d->GetViewport(&vp))||vp.X||vp.Y||vp.Width!=width||vp.Height!=height||
-    FAILED(d->GetRenderTarget(0,&rt))||!rt||
+ if(FAILED(d->GetViewport(&vp))||vp.X||vp.Y||vp.Width!=width||vp.Height!=height)return false;
+ // Even identical RT/DS COM objects do not establish equivalent depth
+ // values if the viewport depth range differs at F7 and A2V boundaries.
+ if(!std::isfinite(vp.MinZ)||!std::isfinite(vp.MaxZ)||
+    std::abs(vp.MinZ)>.0001f||std::abs(vp.MaxZ-1.f)>.0001f){
+  ++depthRangeMismatch;return false;
+ }
+ if(FAILED(d->GetRenderTarget(0,&rt))||!rt||
     FAILED(d->GetDepthStencilSurface(&ds))||!ds||
     FAILED(rt->GetDesc(&color))||FAILED(ds->GetDesc(&depth))||
     color.Width!=width||color.Height!=height||
