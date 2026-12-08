@@ -561,43 +561,49 @@ struct FollowWorld {
 // callback. Never publish borrowed glyph texture pointers to another thread.
 thread_local const GameCameraFrame* f7DrawFrame=nullptr;
 thread_local uint64_t f7DirectContexts=0,f7QueuedContexts=0,f7UnknownContexts=0;
+// Compact production summary; precise provenance remains available at debug level.
+// D3D9 command submission does not imply visible pixels after depth testing.
 void worldFollowSummary(int level,const char* reason) noexcept {
  if(!logger||!plugin_log::allowed(level,plugin_log::debugEnabled()))return;
  try{
- std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ)+" f7_capture="+std::to_string(source_scene::captures.load())+" f7_use="+std::to_string(source_scene::consumed.load())+" f7_miss="+std::to_string(source_scene::misses.load())+" f7_fail="+std::to_string(source_scene::failures.load())+" f7_surface_miss="+std::to_string(source_scene::surfaceMisses.load())+" glyph_projected="+std::to_string(followWorld.projectedQuads)+" glyph_on_screen="+std::to_string(followWorld.onscreenQuads)+" glyph_submitted="+std::to_string(followWorld.submittedQuads)+" glyph_rejected="+std::to_string(followWorld.geometryRejects)+" glyph_draw_fail="+std::to_string(followWorld.drawFailures)+" glyph_empty="+std::to_string(followWorld.emptyDraws)+" draw_exceptions="+std::to_string(world_follow::drawExceptions)+
-  " f7_stage_calls="+std::to_string(source_scene::stageConsumerCalls.load())+
-  " f7_stage_drawn="+std::to_string(source_scene::stageConsumerDrawn.load())+
-  " f7_stage_declined="+std::to_string(source_scene::stageConsumerDeclined.load())+
-  " f7_stage_duplicate="+std::to_string(source_scene::duplicateStagesSkipped.load())+
-  " stage_attempts="+std::to_string(world_follow::stageAttempts)+
-  " stage_submit="+std::to_string(world_follow::stageSubmitted)+
-  " stage_target_fail="+std::to_string(world_follow::stageTargetRejected)+
-  " stage_format_fail="+std::to_string(world_follow::stageFormatRejected)+
-  " stage_state_fail="+std::to_string(world_follow::stageStateRejected)+
-  " stage_restore_fail="+std::to_string(world_follow::stageRestoreFailed)+
-  " source_direct="+std::to_string(f7DirectContexts)+
-  " source_queued="+std::to_string(f7QueuedContexts)+
-  " source_context_unknown="+std::to_string(f7UnknownContexts);
- logger(level,line.c_str());
- // Matrix capture and framebuffer identity are independent stages; give each
- // its own bounded summary so a no-lyric log identifies the blocking gate.
- std::string detail=std::string("WorldFollow F7 provenance ")+reason+
-  " matrix="+std::to_string(source_scene::captures.load())+
-  " depth_pair="+std::to_string(source_scene::surfaceCaptures.load())+
-  " probe_miss="+std::to_string(source_scene::surfaceProbeMisses.load())+
-  " no_stage="+std::to_string(source_scene::noStage.load())+
-  " camera_miss="+std::to_string(source_scene::cameraMismatch.load())+
-  " unbound="+std::to_string(source_scene::unboundSurface.load())+
-  " dev_miss="+std::to_string(source_scene::deviceMismatch.load())+
-  " rt_miss="+std::to_string(source_scene::rtMismatch.load())+
-  " ds_miss="+std::to_string(source_scene::dsMismatch.load())+
-  " depth_range_miss="+std::to_string(source_scene::depthRangeMismatch.load())+
-  " primary_views="+std::to_string(source_scene::primaryViews.load())+
-  " secondary_views="+std::to_string(source_scene::secondaryViews.load())+
-  " a2v_before_f7="+std::to_string(source_scene::a2vBeforeStage.load())+
-  " f7_after_a2v="+std::to_string(source_scene::stageAfterA2v.load())+
-  " f7_plan_fallback="+std::to_string(source_scene::planningReuses.load());
- logger(level,detail.c_str());
+  const bool f7=source_scene::installed.load(std::memory_order_acquire);
+  const std::string line=std::string("WorldFollow ")+reason+
+   " backend="+(f7?"F7":"A2V-fallback")+
+   " f7_capture="+std::to_string(source_scene::captures.load())+
+   " f7_depth_pair="+std::to_string(source_scene::surfaceCaptures.load())+
+   " f7_drawn="+std::to_string(source_scene::stageConsumerDrawn.load())+
+   " f7_declined="+std::to_string(source_scene::stageConsumerDeclined.load())+
+   " glyph_submitted="+std::to_string(followWorld.submittedQuads)+
+   " glyph_on_screen="+std::to_string(followWorld.onscreenQuads)+
+   " glyph_draw_fail="+std::to_string(followWorld.drawFailures)+
+   " source_direct="+std::to_string(f7DirectContexts)+
+   " source_queued="+std::to_string(f7QueuedContexts)+
+   " source_unknown="+std::to_string(f7UnknownContexts)+
+   " stage_target_fail="+std::to_string(world_follow::stageTargetRejected)+
+   " stage_state_fail="+std::to_string(world_follow::stageStateRejected)+
+   " stage_restore_fail="+std::to_string(world_follow::stageRestoreFailed);
+  logger(level,line.c_str());
+  if(plugin_log::debugEnabled()){
+   const std::string detail=std::string("WorldFollow detail ")+reason+
+    " primary="+std::to_string(source_scene::primaryViews.load())+
+    " secondary="+std::to_string(source_scene::secondaryViews.load())+
+    " probe_miss="+std::to_string(source_scene::surfaceProbeMisses.load())+
+    " no_stage="+std::to_string(source_scene::noStage.load())+
+    " camera_miss="+std::to_string(source_scene::cameraMismatch.load())+
+    " rt_miss="+std::to_string(source_scene::rtMismatch.load())+
+    " ds_miss="+std::to_string(source_scene::dsMismatch.load())+
+    " depth_range_miss="+std::to_string(source_scene::depthRangeMismatch.load())+
+    " f7_plan_reuse="+std::to_string(source_scene::planningReuses.load())+
+    " f7_duplicate="+std::to_string(source_scene::duplicateStagesSkipped.load())+
+    " format_fail="+std::to_string(world_follow::stageFormatRejected)+
+    " stage_attempts="+std::to_string(world_follow::stageAttempts)+
+    " draw_exceptions="+std::to_string(world_follow::drawExceptions)+
+    " legacy_frames="+std::to_string(world_follow::frames)+
+    " legacy_hits="+std::to_string(world_follow::hits)+
+    " legacy_rebuilt="+std::to_string(followWorld.rebuiltMatrices)+
+    " legacy_sampled="+std::to_string(depth_calibration::sampledFrames);
+   logger(plugin_log::Debug,detail.c_str());
+  }
  }catch(...){}
 }
 void worldFollowLogStop() noexcept {if(worldFollowLogActive){worldFollowSummary(plugin_log::Info,"inactive");worldFollowLogActive=false;}worldFollowCalibrated=worldFollowEverCalibrated=false;}
