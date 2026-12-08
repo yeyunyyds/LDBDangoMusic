@@ -48,7 +48,13 @@ inline Mode inspect(){
   return Mode::Unknown;
  using GetContext=void*(__thiscall*)(void*);
  auto ctx=reinterpret_cast<GetContext>(m+0xd960)(material);
- if(!readable(ctx,sizeof(void*)))return Mode::Unknown;
+ if(!ctx)return Mode::Unknown;
+ if(!readable(ctx,sizeof(void*))){
+  // The returned pointer may own a reference, but its Release ABI cannot
+  // be checked. Avoid acquiring another unreleaseable reference each frame.
+  unreleaseableContext.store(true,std::memory_order_release);
+  return Mode::Unknown;
+ }
  auto vt=*reinterpret_cast<void***>(ctx);
  // This ABI returns an owned reference. Once acquired, never call through
  // an unverified Release vtable slot. Latch off probes if that occurs.
