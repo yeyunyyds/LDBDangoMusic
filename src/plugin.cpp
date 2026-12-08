@@ -55,6 +55,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "netease_native.hpp"
 #include "camera_diagnostics.hpp"
 #include "source_camera.hpp"
+#include "source_scene_matrix.hpp"
 #include "world_follow_d3d.hpp"
 #include "source_roster.hpp"
 #include "source_walls.hpp"
@@ -557,7 +558,7 @@ struct FollowWorld {
 void worldFollowSummary(int level,const char* reason) noexcept {
  if(!logger||!plugin_log::allowed(level,plugin_log::debugEnabled()))return;
  try{
- std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ);
+ std::string line=std::string("WorldFollow ")+reason+" totals frames="+std::to_string(world_follow::frames)+" hits="+std::to_string(world_follow::hits)+" handled="+std::to_string(world_follow::success)+" scene="+std::to_string(followWorld.sceneMatrices)+" rebuilt="+std::to_string(followWorld.rebuiltMatrices)+" unavailable="+std::to_string(followWorld.unavailableMatrices)+" rejected="+std::to_string(followWorld.rejectedMatrices)+" conflict="+std::to_string(world_follow::conflicts)+" sampled_frames="+std::to_string(depth_calibration::sampledFrames)+" audits="+std::to_string(followWorld.auditChecks)+" recalibrations="+std::to_string(followWorld.auditResets)+" maxXY="+std::to_string(followWorld.maxAuditXY)+" maxZ="+std::to_string(followWorld.maxAuditZ)+" f7_capture="+std::to_string(source_scene::captures.load())+" f7_use="+std::to_string(source_scene::consumed.load())+" f7_miss="+std::to_string(source_scene::misses.load())+" f7_fail="+std::to_string(source_scene::failures.load());
  logger(level,line.c_str());
  }catch(...){}
 }
@@ -640,7 +641,15 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  if(frame.epoch!=w.epoch||!cameraFrameFresh(frame,matrixTick)||frame.width!=width||frame.height!=height)return Result::Unavailable;
  using namespace depth_calibration;
  ProjectionKey key{rtIdentity,dsIdentity,frame.epoch,width,height};
- if(ambiguous||overflow){
+ // Prefer the real main-scene projection from F7's verified Source stage.
+ // Same View_Render invocation, live camera, viewport and scene W row must
+ // agree. Keep A2V's historical calibration as a bounded fallback only.
+ GameCameraFrame stage{};
+ const bool authoritative=source_scene::get(frame,stage,matrixTick);
+ if(authoritative){
+  frame.worldToClip=stage.worldToClip;
+  ++w.sceneMatrices;
+ }else if(ambiguous||overflow){
   // Conflicting depth/target evidence is unsafe: never carry calibration
   // into a rendering context that cannot be identified.
   profile.reset();forceSample=true;++w.rejectedMatrices;return Result::Unavailable;
@@ -648,7 +657,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  // Reuse a previously verified scene lens when the current shader sample
  // belongs to another rendering pass. Reconstruct from CURRENT Source camera.
  const bool sceneSample=matched&&sceneCompatible(observed,frame.worldToClip,pose);
- if(sceneSample){
+ if(!authoritative&&sceneSample){
   Matrix4 predicted{};if(profile.reconstruct(frame.worldToClip,pose,key,matrixTick,predicted)){
    auto error=compare(observed,predicted,pose);++w.auditChecks;w.maxAuditXY=std::max(w.maxAuditXY,error.xy);w.maxAuditZ=std::max(w.maxAuditZ,error.z);
    if(error.valid!=9||error.xy>.0005f||error.z>.0001f)++w.auditResets;
@@ -657,7 +666,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
   const bool learned=profile.learn(frame.worldToClip,observed,pose,key,matrixTick,world_follow::frames);
   forceSample=!learned||!profile.ready(matrixTick);
   frame.worldToClip=observed;++w.sceneMatrices;
- }else{
+ }else if(!authoritative){
   Matrix4 rebuilt{};
   if(!profile.reconstruct(frame.worldToClip,pose,key,matrixTick,rebuilt)){
    forceSample=true;++w.unavailableMatrices;
@@ -1895,13 +1904,13 @@ public:
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
  note("Build flavor: v1.2.1 ABCD active");
  note("Build flavor: v1.2.1 WORLD FOLLOW A2V production calibrated projection");
- note("Build fix: v1.2.1 verified projection reuse across camera headings");
+ note("Build fix: v1.2.1 Source F7 stage matrix -> A2V D3D9 existing glyphs (no native textures)");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
  started=load(pluginDirectory);if(!started){CloseHandle(renderOwner);renderOwner=nullptr;}source_camera::logger=note;if(started){source_camera::frameListener=captureSourceFeatures;source_camera::captureDemand=cameraCaptureNeeded;source_camera::shutdownListener=shutdownFromEngine;}}
- void OnModuleLoaded(const char* name,std::uintptr_t handle)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!name)return;std::string n(name);if(n=="client"||n=="client.dll")source_camera::clientModule=reinterpret_cast<HMODULE>(handle);if(n=="engine"||n=="engine.dll")source_camera::engineModule=reinterpret_cast<HMODULE>(handle);source_camera::connect();}
- void OnGameLaunch()override{lifetime::Guard guard;if(!guard)return;start();if(!started)return;if(!source_camera::clientModule)source_camera::clientModule=GetModuleHandleW(L"client.dll");if(!source_camera::engineModule)source_camera::engineModule=GetModuleHandleW(L"engine.dll");source_camera::connect();}
+ void OnModuleLoaded(const char* name,std::uintptr_t handle)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!name)return;std::string n(name);if(n=="client"||n=="client.dll")source_camera::clientModule=reinterpret_cast<HMODULE>(handle);if(n=="engine"||n=="engine.dll")source_camera::engineModule=reinterpret_cast<HMODULE>(handle);source_camera::connect();source_scene::connect();}
+ void OnGameLaunch()override{lifetime::Guard guard;if(!guard)return;start();if(!started)return;if(!source_camera::clientModule)source_camera::clientModule=GetModuleHandleW(L"client.dll");if(!source_camera::engineModule)source_camera::engineModule=GetModuleHandleW(L"engine.dll");source_camera::connect();source_scene::connect();}
  void OnD3DDeviceCreated(void* pointer,bool)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!pointer)return;
  const l4npresent::Client client{sizeof(l4npresent::Client),l4npresent::Version,l4npresent::Dango,nullptr,&presentEnter,&presentLeave,&presentPrepare,&presentDraw,&presentFinish,&presentCreated,&presentBeforeReset,&presentAfterReset};
  auto hr=presentEndpoint.connect(client,static_cast<IDirect3DDevice9*>(pointer));
@@ -1918,7 +1927,7 @@ public:
   while(lifetime::callbacks.load()&&GetTickCount64()<deadline)Sleep(1);
   if(lifetime::callbacks.load()){note("DangoMusic shutdown deferred: callbacks in flight; module retained");stopStarted=false;return;}
   if(!disconnectPresent()){note("DangoMusic shutdown deferred: Present Broker transaction active");stopStarted=false;return;}
-  stopExternalCameraTest();source_camera::shutdownListener=nullptr;source_camera::stop();if(started){shutdown();started=false;}
+  stopExternalCameraTest();source_camera::shutdownListener=nullptr;source_scene::stop();source_camera::stop();if(started){shutdown();started=false;}
   if(renderOwner){CloseHandle(renderOwner);renderOwner=nullptr;}
   note("DangoMusic shutdown complete");
  }
