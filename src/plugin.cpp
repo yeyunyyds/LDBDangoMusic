@@ -724,7 +724,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  // Successful setup and matrix validation are NOT evidence that a lyric was
  // submitted. On a fully clipped/rejected frame return Unavailable so the
  // caller can apply the user's existing fallback setting.
- if(!submitted){++w.emptyDraws;return Result::Unavailable;}
+ if(!world_follow::submittedAny(submitted)){++w.emptyDraws;return Result::Unavailable;}
  // If an earlier batch succeeded, do not double-submit after a later error.
  return Result::Handled;
 }
