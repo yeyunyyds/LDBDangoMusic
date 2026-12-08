@@ -1,4 +1,4 @@
-name: v1.2.1 F7 single-stage candidate validation (no release)
+name: v1.2.1 World Lyrics candidate validation (no release)
 on:
   push:
     branches: [release/v1.2.1-f7-candidate]
@@ -27,7 +27,7 @@ jobs:
           DANGO_CXX: i686-w64-mingw32-g++-posix
           DANGO_PLUGIN_ONLY: '1'
         run: bash scripts/build-mingw.sh
-      - name: Verify source identity and F7 binary
+      - name: Verify production renderer identity
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -39,11 +39,11 @@ jobs:
           assert struct.unpack_from('<H',b,pe+4)[0]==0x14c
           assert b'DANGO_PRODUCTION_NO_DIAGNOSTICS' in b
           assert b'DANGO_DIAGNOSTICS_ENABLED' not in b
-          assert b'WorldFollow v1.2.1: F7 PostViewDrawScene' in b
-          assert b'WorldFollow F7 single-stage active' in b
-          assert b'WorldFollow A2V compatibility fallback' in b
+          assert b'WorldFollow v1.2.1: main-scene rendering with existing glyph atlas' in b
+          assert b'WorldFollow main-scene rendering active' in b
+          assert b'WorldFollow compatibility renderer active' in b
           assert b'EXPERIMENT F7-single-stage' not in b
-          print('Validated F7 candidate x86 DLL SHA256:',hashlib.sha256(b).hexdigest())
+          print('Validated world-lyrics candidate x86 DLL SHA256:',hashlib.sha256(b).hexdigest())
           PY
       - name: Validate release packaging without publishing
         run: |
@@ -60,11 +60,11 @@ jobs:
                   'bin/neko/plugins/L4D2DangoMusic.dll',
                   'bin/neko/plugins/L4D2DangoMusic/config.json',
               }
-          print('F7 release candidate package verified')
+          print('World-lyrics release candidate package verified')
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: L4D2DangoMusic-v1.2.1-F7-candidate-x86
+          name: L4D2DangoMusic-v1.2.1-candidate-x86
           path: |
             build/L4D2DangoMusic.dll
             build/packages/*.zip
