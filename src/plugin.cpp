@@ -33,6 +33,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "presentation.hpp"
 #include "peak_style.hpp"
 #include "glyph_atlas.hpp"
+#include "font_catalog_win.hpp"
 #include "visual_effects.hpp"
 #include "visual_presets.hpp"
 #include "lyrics_settings.hpp"
@@ -1367,7 +1368,44 @@ void restoreAllState(const Config& current){
  source_entities::browseRequested=false;source_entities::autoRequested=false;source_entities::enabled=false;source_entities::dumpRequested=false;source_entities::resetRequested=true;
  std::atomic_store(&source_entities::automaticRequest,std::make_shared<const inventory::FollowRequest>());setFollow(follow::Settings{});source_walls::clearRequested=true;source_walls::placeAt=0;source_walls::submit(wallscene::Ticket{});
  changeSettings(next,true);nativeHud.loadAppearance(next.hud);displayResetRequested=true;presetScope=0;nativeHud.requestRoot();wake.notify_all();}
+std::vector<fontcatalog::Choice> systemFontChoices,privateFontChoices;
+bool systemFontsScanned=false,privateFontsScanned=false;
 const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr_t>(argument);std::lock_guard<std::mutex> lock(settingsMutex);auto c=*std::atomic_load(&settings);wallPositionPreview=false;
+ if(id==5070){
+  hud::Document doc{u8"歌词字体 · 全局",{
+   {menus::value(u8"当前字体",c.lyricFont.face),0},
+   {u8"选择系统字体",5071},{u8"选择自定义字体文件",5072},
+   {menus::value(u8"字重",std::to_string(c.lyricFont.weight)),71000},
+   {menus::value(u8"斜体",on(c.lyricFont.italic)),71001},
+   {u8"字距 -1 · "+std::to_string(c.lyricFont.spacing),71002},
+   {u8"字距 +1",71003},{u8"刷新字体列表",71004},{u8"恢复默认字体",71005}}};
+  doc.note=u8"原文、翻译、歌名、作者共用；返回主菜单保存。";return menuPage(doc);
+ }
+ if(id==5071||id==5072){
+  auto& choices=id==5071?systemFontChoices:privateFontChoices;
+  auto& scanned=id==5071?systemFontsScanned:privateFontsScanned;
+  if(!scanned){try{choices=id==5071?fontcatalog::systemFonts():fontcatalog::privateFonts(directory/L"fonts");}catch(const std::exception&){choices.clear();}scanned=true;}
+  hud::Document doc{id==5071?u8"系统字体":u8"自定义字体",{}};
+  doc.note=id==5071?u8"- / = 翻页；选择即预览":u8"可信 TTF / OTF / TTC 放入插件 fonts 目录；返回刷新列表";
+  uintptr_t base=id==5071?72000:73000;
+  for(size_t i=0;i<choices.size();++i){const auto& choice=choices[i];std::string label=(c.lyricFont.face==choice.face&&c.lyricFont.file==choice.file?u8"当前 · ":"")+choice.face;if(!choice.file.empty())label+=" / "+choice.file;doc.rows.push_back({label,base+i});}
+  if(doc.rows.empty())doc.rows.push_back({u8"未发现可用字体",0});
+  return menuPage(doc);
+ }
+ if((id>=72000&&id<72512)||(id>=73000&&id<73512)){
+  const auto& choices=id<73000?systemFontChoices:privateFontChoices;size_t index=size_t(id-(id<73000?72000:73000));
+  if(index<choices.size()){c.lyricFont.face=choices[index].face;c.lyricFont.file=choices[index].file;changeSettings(c);}
+  return nullptr;
+ }
+ if(id>=71000&&id<=71005){
+  switch(id){case 71000:c.lyricFont.weight=c.lyricFont.weight>=900?100:std::min(900,c.lyricFont.weight+100);break;
+  case 71001:c.lyricFont.italic=!c.lyricFont.italic;break;
+  case 71002:c.lyricFont.spacing=std::max(-8,c.lyricFont.spacing-1);break;
+  case 71003:c.lyricFont.spacing=std::min(24,c.lyricFont.spacing+1);break;
+  case 71004:systemFontsScanned=privateFontsScanned=false;systemFontChoices.clear();privateFontChoices.clear();return nullptr;
+  case 71005:c.lyricFont={};break;}
+  changeSettings(c);return nullptr;
+ }
  if(id==9751){
   c.cinematicEnabled=!c.cinematicEnabled;changeSettings(c);
   if(c.cinematicEnabled)startExternalCameraTest();else stopExternalCameraTest();
