@@ -129,6 +129,7 @@ cinematic::Composition cinematicPanels;
 cinematic::GroundTrack cinematicGround;std::string cinematicGroundKey;uint64_t cinematicGroundGeneration=0;uint32_t cinematicGroundEpoch=0;
 struct CinematicLyricShot {cinematic::Composition panels;cinematic::Actor actor;cinematic::Style style=cinematic::Style::Orbit;std::string key;uint64_t generation=0,visibilityTick=0;int index=0;bool firstVisible=false,secondVisible=false,dynamic=false;std::vector<cinematic::GroundAnchor> ground;};
 std::shared_ptr<const CinematicLyricShot> cinematicLyricShot=std::make_shared<CinematicLyricShot>();
+std::atomic<bool> fontPreview{false};
 std::atomic<bool> positionPreview{false},wallPositionPreview{false},positionPreviewMotion{false};bool lastPositionPreview=false,lastWallMode=false,escapeHeld=false;uint64_t layoutGeneration=0;
 PlaybackDisplay playbackDisplay;
 PlaybackCursor playbackCursor;LyricLifecycle worldLyricLifecycle,entityLyricLifecycle;std::atomic<int> visibleLyricIndex{-1};std::atomic<uint64_t> presentationCount{0},restoreErrors{0};
@@ -257,9 +258,12 @@ std::vector<AtlasPage> atlasPages;
 bool atlasUnavailable=false;
 HDC glyphDC=nullptr;HFONT glyphFont=nullptr;HGDIOBJ glyphPreviousFont=nullptr;
 std::wstring privateGlyphFontPath;
+struct FontResolution {LyricFont requested;std::string actual;bool fallback=false;};
+std::shared_ptr<const FontResolution> fontResolution=std::make_shared<const FontResolution>();
+void reportFont(const LyricFont& requested,const std::string& actual,bool fallback){auto old=std::atomic_load(&fontResolution);if(old->requested==requested&&old->actual==actual&&old->fallback==fallback)return;std::atomic_store(&fontResolution,std::make_shared<const FontResolution>(FontResolution{requested,actual,fallback}));note("Lyric font requested="+requested.face+" actual="+actual+" fallback="+std::to_string(fallback));}
 HFONT fallbackGlyphFont=nullptr;
 int glyphLineHeight=0;
-void releasePrivateGlyphFont(){if(!privateGlyphFontPath.empty()){RemoveFontResourceExW(privateGlyphFontPath.c_str(),FR_PRIVATE,nullptr);privateGlyphFontPath.clear();}}
+void releasePrivateGlyphFont(){if(!privateGlyphFontPath.empty()){RemoveFontResourceExW(privateGlyphFontPath.c_str(),FR_PRIVATE|FR_NOT_ENUM,nullptr);privateGlyphFontPath.clear();}}
 void clearAtlas(){
  for(auto& page:atlasPages)if(page.texture)page.texture->Release();
  atlasPages.clear();atlasUnavailable=false;
@@ -289,8 +293,9 @@ bool prepareGlyphDC(){
   return true;
  };
  // The default path is deliberately identical to v1.2.1.
+ auto report=[&](bool fallback){wchar_t actual[LF_FACESIZE]{};int n=GetTextFaceW(glyphDC,LF_FACESIZE,actual);auto name=n>0?fontcatalog::utf8(actual,int(std::wcslen(actual))):std::string{};reportFont(spec,name,fallback);};
  if(spec==LyricFont{}){
-  if(selectFont(L"Microsoft YaHei",FW_NORMAL,false,false))return true;
+  if(selectFont(L"Microsoft YaHei",FW_NORMAL,false,false)){report(false);return true;}
  }else{
   auto face=wide(spec.face);bool ready=!face.empty()&&face.size()<LF_FACESIZE;
   if(ready&&!spec.file.empty()){
@@ -301,16 +306,16 @@ bool prepareGlyphDC(){
      std::error_code ec;const auto bytes=std::filesystem::file_size(path,ec);
      if(!ec&&bytes>0&&bytes<=64u*1024u*1024u&&std::filesystem::is_regular_file(path,ec)&&!ec){
       auto native=path.wstring();
-      if(AddFontResourceExW(native.c_str(),FR_PRIVATE,nullptr)>0){privateGlyphFontPath=std::move(native);ready=true;}
+      if(AddFontResourceExW(native.c_str(),FR_PRIVATE|FR_NOT_ENUM,nullptr)>0){privateGlyphFontPath=std::move(native);ready=true;}
      }
     }catch(const std::exception&){ready=false;}
    }
   }
-  if(ready&&selectFont(face.c_str(),spec.weight,spec.italic,true))return true;
+  if(ready&&selectFont(face.c_str(),spec.weight,spec.italic,true)){report(false);return true;}
   releasePrivateGlyphFont();
-  if(selectFont(L"Microsoft YaHei",FW_NORMAL,false,false))return true;
+  if(selectFont(L"Microsoft YaHei",FW_NORMAL,false,false)){report(true);return true;}
  }
- DeleteDC(glyphDC);glyphDC=nullptr;return false;
+ reportFont(spec,"",true);DeleteDC(glyphDC);glyphDC=nullptr;return false;
 }
 float lyricLineHeight(){if(cfg.lyricFont==LyricFont{})return cfg.size*1.35f;if(!prepareGlyphDC())return cfg.size*1.35f;return std::max(cfg.size*1.35f,float(glyphLineHeight));}
 // Upload only the occupied rectangle; preserve all already-cached atlas pixels.
@@ -524,11 +529,11 @@ void drawPositionPreview(IDirect3DDevice9* dev,const GameCameraFrame& camera,boo
  drawPositionedText(dev,u8"作者 · Artist",cfg.layout.artist,camera,world,pose,width,height,cfg.accent,.7f);
  for(int i=0;i<cfg.layout.lyricCount;++i){const auto& position=cfg.layout.lyrics[i];auto place=screenComponent(position,width,height,cfg.size);
  if(world){Vec3 anchor;if(!componentAnchor(camera,pose,position,anchor)||!worldComponent(camera,anchor,position,width,height,cfg.worldHeight,cfg.size,place))continue;}
- Line line;line.text=u8"歌词 "+std::to_string(i+1)+u8" · 这是一句预览歌词";line.translation="Translation preview · "+std::to_string(i+1);auto chars=graphemes(line.text);int ordinal=0;for(auto& ch:chars)if(!peak::blank(ch)){int64_t onset=int64_t(ordinal++)*180;line.words.push_back({onset,180,ch.text});}peak::Animation animation(line,4000);auto translated=peak::translationAnimation(animation,line.translation,4000);
+ Line line;line.text=fontPreview.load()?(i%2?u8"夜空の星 · 한글 123":u8"晚风吹过 · 星光如梦"):u8"歌词 "+std::to_string(i+1)+u8" · 这是一句预览歌词";line.translation=fontPreview.load()?"Aa Bb Cc 0123 - Font preview":"Translation preview · "+std::to_string(i+1);auto chars=graphemes(line.text);int ordinal=0;for(auto& ch:chars)if(!peak::blank(ch)){int64_t onset=int64_t(ordinal++)*180;line.words.push_back({onset,180,ch.text});}peak::Animation animation(line,4000);auto translated=peak::translationAnimation(animation,line.translation,4000);
  auto measure=[&](const std::string& glyph){return image(dev,glyph).advance;};float maxWidth=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);auto layout=peak::layout(animation.glyphs,measure,maxWidth/cfg.visual.originalSize,lyricLineHeight());auto translatedLayout=peak::layout(translated.glyphs,measure,maxWidth/cfg.visual.translationSize,lyricLineHeight());
  float top=place.y-layout.height*place.scale*cfg.visual.originalSize*.5f+(moving?visual::bobOffset(cfg.visual,clock,0)*height:0);float life=moving&&song>=3000?exitFrame(double(song-3000),0,cfg.transition).alpha:1;
  auto previewLine=[&](const peak::Animation& text,peak::VisibleAnimation& motion,const peak::Layout& measured,bool tr){float textScale=place.scale*(tr?cfg.visual.translationSize:cfg.visual.originalSize);for(const auto& glyph:measured.glyphs){auto frame=moving?peak::revealFrame(motion,text,glyph.index,song,clock,cfg.animationSpeed,cfg.progressiveReveal,!tr&&cfg.pop,!tr&&cfg.wiggle,cfg.wiggleFrequency,cfg.wiggleAmount,cfg.fallbackReveal):peak::GlyphFrame{1,1,0,0,0};if(frame.alpha<=0)continue;if(moving)frame.alpha*=visual::entrance(cfg.visual,motion,glyph.index,clock);if(!tr&&cfg.pop)frame.scale=1+(frame.scale-1)*cfg.visual.popStrength;auto tone=visual::shade(cfg.visual,text,glyph.index,song,lyricTint(glyph.index,text.glyphs.size(),clock),tr);auto exit=visual::retire(cfg.visual.exit,life,text.glyphs.size()>1?float(glyph.index)/float(text.glyphs.size()-1):0,text.textSeed+uint32_t(glyph.index)*257);auto im=image(dev,text.glyphs[glyph.index].text);float size=textScale*frame.scale*exit.scale;float y=top+(tr?layout.height*place.scale*cfg.visual.originalSize+cfg.visual.translationGap:0)+(glyph.y+cfg.size*.5f)*textScale-im.height*size*.5f+(frame.y+exit.y)*height/1080.f;styled(dev,im,place.x+(glyph.x+glyph.width*.5f)*textScale-im.width*size*.5f+(frame.x+exit.x)*height/1080.f,y,size,cfg.opacity*frame.alpha*exit.alpha*tone.alpha,tone.color,frame.rotation,tone.glow,tr&&!cfg.visual.translationFollow?cfg.visual.translationColor:cfg.accent);}};
- previewLine(animation,motions[i],layout,false);if(moving||cfg.translation)previewLine(translated,translationMotions[i],translatedLayout,true);
+ previewLine(animation,motions[i],layout,false);if(moving||cfg.translation||fontPreview.load())previewLine(translated,translationMotions[i],translatedLayout,true);
  }
 }
 void drawSongInfo(IDirect3DDevice9* dev,const State& state,const GameCameraFrame& camera,bool valid,const CameraPose& pose,float width,float height){
@@ -1144,7 +1149,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  if(cfg.enabled&&cfg.worldLyrics&&build::diagnostics&&cfg.debugOverlay&&!preview&&!wallMode){auto status=image(dev,cameraValid?std::string("GAME CAMERA: ACTIVE"):std::string("GAME CAMERA: ")+source_camera::status()+" - screen fallback");draw(dev,status,16,cfg.demo?64.f:16.f,std::min(.65f,desc.Width*.9f/std::max(status.width,1)),.8f,cameraValid?0x99ffbb:0xffcc88);}
  if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();prepareFollowWorldSample(dev,followPlanCamera);}
  else if(!cfg.enabled&&!preview&&!followPositionPreview.load()){}
- else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid,pose,float(desc.Width),float(desc.Height));}
+ else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid&&!fontPreview.load(),pose,float(desc.Width),float(desc.Height));}
  else if(cinematicRoute){
   drawCinematicLyrics(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height),*state,display,at);
  }
@@ -1380,7 +1385,7 @@ const char* wallComponentMenu(const Config& c,int i){auto p=wallComponent(c.wall
 const char* wallAxisMenu(const Config& c,int i,int axis){auto p=wallComponent(c.wallLayout,i);const char* names[]={u8"左右",u8"高度",u8"大小",u8"离表面距离"};const char* choices[][5]={{u8"向左 5%",u8"向左 1%",u8"向右 1%",u8"向右 5%",u8"恢复默认"},{u8"向上 5%",u8"向上 1%",u8"向下 1%",u8"向下 5%",u8"恢复默认"},{"-0.25x","-0.05x","+0.05x","+0.25x",u8"恢复默认"},{"-0.5","-0.05","+0.05","+0.5",u8"恢复默认"}};std::string rows;for(int n=0;n<5;++n)rows+=item(choices[axis][n],40000+i*1000+axis*100+n);return page(std::string(names[axis])+" · "+positionValue(wallAxis(p,axis),axis<2),rows+wallPreviewRows());}
 catalog::State menuCatalogState(const Config& c){catalog::State state;state.scope=presetScope;auto music=std::atomic_load(&snapshot);auto sync=std::atomic_load(&syncStatus);auto wall=std::atomic_load(&source_walls::snapshot);state.song=music->title;state.artist=music->artist;state.source=sync->activeSource;state.status=music->message;state.sourceLX=sync->lxActive&&sync->sourceRevision==c.playbackSourceRevision&&!c.demo&&c.musicSource<=1;state.wallStatus=wall->message;state.manualEnabled=std::atomic_load(&followSettings)->enabled;
  auto position=music->at(now());auto at=position<0?-1:indexAt(music->timeline,lyricPosition(position,c.demo?0:c.offset));if(at>=0&&size_t(at)<music->timeline.size()){const auto& line=music->timeline[size_t(at)];auto next=size_t(at+1)<music->timeline.size()?music->timeline[size_t(at+1)].start:line.start+5000;state.wordTiming=peak::Animation(line,next).hasWordTiming;}return state;}
-void selectPreviewPage(uintptr_t id){worldFollowPreview=id>=5250&&id<=5254;bool effect=id==5060||id==27;positionPreview=effect||navigation::ordinaryPreview(id);positionPreviewMotion=effect;wallPositionPreview=navigation::wallPreview(id);followPositionPreview=navigation::followPreview(id);}
+void selectPreviewPage(uintptr_t id){fontPreview=fontmenu::page(id);worldFollowPreview=id>=5250&&id<=5254;bool effect=id==5060||id==27;positionPreview=effect||navigation::ordinaryPreview(id);positionPreviewMotion=effect;wallPositionPreview=navigation::wallPreview(id);followPositionPreview=navigation::followPreview(id);}
 void restoreAllState(const Config& current){
  stopExternalCameraTest();
  auto next=reset::all(current);auto revision=current.playbackSourceRevision+1;resetDisplayRevision=revision;syncResetRequested=true;source_roster::enabled=false;syncRequests.drain();
@@ -1392,6 +1397,9 @@ std::vector<fontcatalog::Choice> systemFontChoices,privateFontChoices;
 bool systemFontsScanned=false,privateFontsScanned=false;
 const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr_t>(argument);std::lock_guard<std::mutex> lock(settingsMutex);auto c=*std::atomic_load(&settings);wallPositionPreview=false;
  if(id==5070){
+  const auto resolved=std::atomic_load(&fontResolution);
+  const bool pending=resolved->requested!=c.lyricFont||resolved->actual.empty();
+  std::string status=pending?u8"等待字体加载":(resolved->fallback?u8"加载失败 · 已回退 ":u8"实际字体 · ")+resolved->actual;
   hud::Document doc{u8"歌词字体 · 全局",{
    {menus::value(u8"当前字体",c.lyricFont.face),0},
    {u8"选择系统字体",5071},{u8"选择自定义字体文件",5072},
@@ -1399,16 +1407,26 @@ const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr
    {menus::value(u8"斜体",on(c.lyricFont.italic)),71001},
    {u8"字距 -1 · "+std::to_string(c.lyricFont.spacing),71002},
    {u8"字距 +1",71003},{u8"刷新字体列表",71004},{u8"恢复默认字体",71005}}};
-  doc.note=u8"原文、翻译、歌名、作者共用；返回主菜单保存。";return menuPage(doc);
+  doc.note=status+u8"；原文、翻译、歌名、作者共用；返回主菜单保存。";return menuPage(doc);
  }
- if(id==5071||id==5072){
-  auto& choices=id==5071?systemFontChoices:privateFontChoices;
-  auto& scanned=id==5071?systemFontsScanned:privateFontsScanned;
-  if(!scanned){try{choices=id==5071?fontcatalog::systemFonts():fontcatalog::privateFonts(directory/L"fonts");}catch(const std::exception&){choices.clear();}scanned=true;}
-  hud::Document doc{id==5071?u8"系统字体":u8"自定义字体",{}};
-  doc.note=id==5071?u8"- / = 翻页；选择即预览":u8"可信 TTF / OTF / TTC 放入插件 fonts 目录；返回刷新列表";
-  uintptr_t base=id==5071?72000:73000;
-  for(size_t i=0;i<choices.size();++i){const auto& choice=choices[i];std::string label=(c.lyricFont.face==choice.face&&c.lyricFont.file==choice.file?u8"当前 · ":"")+choice.face;if(!choice.file.empty())label+=" / "+choice.file;doc.rows.push_back({label,base+i});}
+ if(id==5071){
+  hud::Document doc{u8"系统字体 · 分类选择",{{u8"常用字体",5073},{u8"A - F",5074},{u8"G - L",5075},{u8"M - R",5076},{u8"S - Z",5077},{u8"其他语言及符号",5078},{u8"全部字体",5079}}};
+  doc.note=u8"选择分类后浏览；[- / =] 翻页。";return menuPage(doc);
+ }
+ if(id==5072||fontmenu::groupPage(id)){
+  auto& choices=id==5072?privateFontChoices:systemFontChoices;
+  auto& scanned=id==5072?privateFontsScanned:systemFontsScanned;
+  if(!scanned){try{choices=id==5072?fontcatalog::privateFonts(directory/L"fonts"):fontcatalog::systemFonts();}catch(const std::exception&){choices.clear();}scanned=true;}
+  hud::Document doc{id==5072?u8"自定义字体":u8"系统字体",{}};
+  uintptr_t base=id==5072?73000:72000;size_t count=0;
+  for(size_t i=0;i<choices.size();++i){
+   const auto& choice=choices[i];if(id!=5072&&!fontmenu::matches(id,choice.face))continue;
+   std::string label=(c.lyricFont.face==choice.face&&c.lyricFont.file==choice.file?"[*] ":"")+choice.face;
+   if(!choice.file.empty())label+=" / "+choice.file;
+   doc.rows.push_back({fontmenu::shortLabel(label),base+i});++count;
+  }
+  doc.note=u8"当前： "+fontmenu::shortLabel(c.lyricFont.face)+u8" · "+std::to_string(count)+u8" 项；选择即预览";
+  if(id==5072)doc.note+=u8"；可信字体放入 fonts 目录";
   if(doc.rows.empty())doc.rows.push_back({u8"未发现可用字体",0});
   return menuPage(doc);
  }
@@ -1723,7 +1741,7 @@ std::string buildNativeMenu(uintptr_t id){
  auto result=menuActionImpl(reinterpret_cast<void*>(id));return result?result:std::string{};
 }
 void activateNativeMenu(uintptr_t id){menuAction(reinterpret_cast<void*>(id));}
-void closeNativeMenu(){worldFollowPreview=false;followPositionPreview=false;positionPreview=false;positionPreviewMotion=false;wallPositionPreview=false;source_entities::browseRequested=false;}
+void closeNativeMenu(){fontPreview=false;worldFollowPreview=false;followPositionPreview=false;positionPreview=false;positionPreviewMotion=false;wallPositionPreview=false;source_entities::browseRequested=false;}
 void updateHudAppearance(const hud::Appearance& appearance){std::lock_guard<std::mutex> lock(settingsMutex);auto c=*std::atomic_load(&settings);c.hud=appearance;changeSettings(c);}
 std::string nativeMenuNotice(){auto notice=std::atomic_load(&menuNotice);auto tick=uint64_t(now());return tick>=notice->tick&&tick-notice->tick<2000?notice->text:std::string{};}
 const char* openNativeMenu(void*){lifetime::Guard guard;if(!guard)return nullptr;nativeHud.open();return nullptr;}

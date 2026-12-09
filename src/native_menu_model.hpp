@@ -13,6 +13,7 @@ struct Row {std::string label;uintptr_t action=0;};
 enum class RowTone {Neutral,Enabled,Disabled,Partial,Muted};
 inline RowTone rowTone(const std::string& label,uintptr_t action,bool interactive){
  if(opensChild(action)||action==9000)return RowTone::Neutral;
+ if(((action>=72000&&action<72512)||(action>=73000&&action<73512))&&label.rfind("[*] ",0)==0)return RowTone::Enabled;
  if(action==110005)return RowTone::Enabled;if(action==110006)return RowTone::Disabled;
  if(label.find(u8"[部分开启]")!=std::string::npos)return RowTone::Partial;
  if(label.find(u8"[开启]")!=std::string::npos||label.find(u8"[开]")!=std::string::npos||label.find(u8"[开 ·")!=std::string::npos||label.find(u8": 开")!=std::string::npos)return RowTone::Enabled;
