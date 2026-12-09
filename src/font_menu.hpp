@@ -1,5 +1,7 @@
 #pragma once
 #include <string>
+#include <initializer_list>
+#include <cstddef>
 #include <cstdint>
 namespace dango::fontmenu {
 inline bool page(uintptr_t id){return id>=5070&&id<=5079;}

@@ -1398,8 +1398,8 @@ bool systemFontsScanned=false,privateFontsScanned=false;
 const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr_t>(argument);std::lock_guard<std::mutex> lock(settingsMutex);auto c=*std::atomic_load(&settings);wallPositionPreview=false;
  if(id==5070){
   const auto resolved=std::atomic_load(&fontResolution);
-  const bool pending=resolved->requested!=c.lyricFont||resolved->actual.empty();
-  std::string status=pending?u8"等待字体加载":(resolved->fallback?u8"加载失败 · 已回退 ":u8"实际字体 · ")+resolved->actual;
+  const bool pending=resolved->requested!=c.lyricFont||(!resolved->fallback&&resolved->actual.empty());
+  std::string status=pending?u8"等待字体加载":(resolved->fallback?(resolved->actual.empty()?u8"加载失败 · 无可用字体":u8"加载失败 · 已回退 "):u8"实际字体 · ")+resolved->actual;
   hud::Document doc{u8"歌词字体 · 全局",{
    {menus::value(u8"当前字体",c.lyricFont.face),0},
    {u8"选择系统字体",5071},{u8"选择自定义字体文件",5072},
