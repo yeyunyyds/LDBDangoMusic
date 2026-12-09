@@ -129,7 +129,7 @@ cinematic::Composition cinematicPanels;
 cinematic::GroundTrack cinematicGround;std::string cinematicGroundKey;uint64_t cinematicGroundGeneration=0;uint32_t cinematicGroundEpoch=0;
 struct CinematicLyricShot {cinematic::Composition panels;cinematic::Actor actor;cinematic::Style style=cinematic::Style::Orbit;std::string key;uint64_t generation=0,visibilityTick=0;int index=0;bool firstVisible=false,secondVisible=false,dynamic=false;std::vector<cinematic::GroundAnchor> ground;};
 std::shared_ptr<const CinematicLyricShot> cinematicLyricShot=std::make_shared<CinematicLyricShot>();
-std::atomic<bool> fontPreview{false};
+std::atomic<bool> fontPreview{false},fontReloadRequested{false};
 std::atomic<bool> positionPreview{false},wallPositionPreview{false},positionPreviewMotion{false};bool lastPositionPreview=false,lastWallMode=false,escapeHeld=false;uint64_t layoutGeneration=0;
 PlaybackDisplay playbackDisplay;
 PlaybackCursor playbackCursor;LyricLifecycle worldLyricLifecycle,entityLyricLifecycle;std::atomic<int> visibleLyricIndex{-1};std::atomic<uint64_t> presentationCount{0},restoreErrors{0};
@@ -267,6 +267,8 @@ void releasePrivateGlyphFont(){if(!privateGlyphFontPath.empty()){RemoveFontResou
 void clearAtlas(){
  for(auto& page:atlasPages)if(page.texture)page.texture->Release();
  atlasPages.clear();atlasUnavailable=false;
+}
+void clearGlyphFont(){
  if(glyphDC&&glyphPreviousFont)SelectObject(glyphDC,glyphPreviousFont);
  if(glyphFont)DeleteObject(glyphFont);
  if(fallbackGlyphFont)DeleteObject(fallbackGlyphFont);
@@ -362,12 +364,13 @@ IDirect3DTexture9* uploadGlyph(IDirect3DDevice9* dev,int width,int height,const 
  texture->UnlockRect(0);return texture;
 }
 void releaseImage(const Image& im){if(im.texture)im.texture->Release();if(im.halo)im.halo->Release();}
-void clear(){for(auto& pair:cache)releaseImage(pair.second.image);cache.clear();glyphBytes=0;++glyphCacheGeneration;clearAtlas();}
+void clearGlyphTextures(){for(auto& pair:cache)releaseImage(pair.second.image);cache.clear();glyphBytes=0;++glyphCacheGeneration;clearAtlas();}
+void clear(){clearGlyphTextures();clearGlyphFont();}
 // Only evict between frames, when no draw holds a borrowed Image.
 void trimGlyphCache(){constexpr size_t maxBytes=64u*1024u*1024u;constexpr size_t maxEntries=2048;
  if(cache.size()<=maxEntries&&glyphBytes<=maxBytes)return;
  // Shelf pages cannot individually reclaim holes. Reset only between frames.
- if(!atlasPages.empty()){clear();return;}
+ if(!atlasPages.empty()){clearGlyphTextures();return;}
  std::vector<decltype(cache)::iterator> ordered;ordered.reserve(cache.size());for(auto it=cache.begin();it!=cache.end();++it)ordered.push_back(it);
  std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->second.used<b->second.used;});
  for(auto it:ordered){if(cache.size()<=maxEntries&&glyphBytes<=maxBytes)break;glyphBytes-=it->second.bytes;releaseImage(it->second.image);cache.erase(it);}
@@ -529,7 +532,7 @@ void drawPositionPreview(IDirect3DDevice9* dev,const GameCameraFrame& camera,boo
  drawPositionedText(dev,u8"作者 · Artist",cfg.layout.artist,camera,world,pose,width,height,cfg.accent,.7f);
  for(int i=0;i<cfg.layout.lyricCount;++i){const auto& position=cfg.layout.lyrics[i];auto place=screenComponent(position,width,height,cfg.size);
  if(world){Vec3 anchor;if(!componentAnchor(camera,pose,position,anchor)||!worldComponent(camera,anchor,position,width,height,cfg.worldHeight,cfg.size,place))continue;}
- Line line;line.text=fontPreview.load()?(i%2?u8"夜空の星 · 한글 123":u8"晚风吹过 · 星光如梦"):u8"歌词 "+std::to_string(i+1)+u8" · 这是一句预览歌词";line.translation=fontPreview.load()?"Aa Bb Cc 0123 - Font preview":"Translation preview · "+std::to_string(i+1);auto chars=graphemes(line.text);int ordinal=0;for(auto& ch:chars)if(!peak::blank(ch)){int64_t onset=int64_t(ordinal++)*180;line.words.push_back({onset,180,ch.text});}peak::Animation animation(line,4000);auto translated=peak::translationAnimation(animation,line.translation,4000);
+ Line line;line.text=fontPreview.load()?(i%2?u8"夜空の星 · 한글 123":u8"晚风吹过 · 夜空の星 · 한글"):u8"歌词 "+std::to_string(i+1)+u8" · 这是一句预览歌词";line.translation=fontPreview.load()?"Aa Bb Cc 0123 - Font preview":"Translation preview · "+std::to_string(i+1);auto chars=graphemes(line.text);int ordinal=0;for(auto& ch:chars)if(!peak::blank(ch)){int64_t onset=int64_t(ordinal++)*180;line.words.push_back({onset,180,ch.text});}peak::Animation animation(line,4000);auto translated=peak::translationAnimation(animation,line.translation,4000);
  auto measure=[&](const std::string& glyph){return image(dev,glyph).advance;};float maxWidth=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);auto layout=peak::layout(animation.glyphs,measure,maxWidth/cfg.visual.originalSize,lyricLineHeight());auto translatedLayout=peak::layout(translated.glyphs,measure,maxWidth/cfg.visual.translationSize,lyricLineHeight());
  float top=place.y-layout.height*place.scale*cfg.visual.originalSize*.5f+(moving?visual::bobOffset(cfg.visual,clock,0)*height:0);float life=moving&&song>=3000?exitFrame(double(song-3000),0,cfg.transition).alpha:1;
  auto previewLine=[&](const peak::Animation& text,peak::VisibleAnimation& motion,const peak::Layout& measured,bool tr){float textScale=place.scale*(tr?cfg.visual.translationSize:cfg.visual.originalSize);for(const auto& glyph:measured.glyphs){auto frame=moving?peak::revealFrame(motion,text,glyph.index,song,clock,cfg.animationSpeed,cfg.progressiveReveal,!tr&&cfg.pop,!tr&&cfg.wiggle,cfg.wiggleFrequency,cfg.wiggleAmount,cfg.fallbackReveal):peak::GlyphFrame{1,1,0,0,0};if(frame.alpha<=0)continue;if(moving)frame.alpha*=visual::entrance(cfg.visual,motion,glyph.index,clock);if(!tr&&cfg.pop)frame.scale=1+(frame.scale-1)*cfg.visual.popStrength;auto tone=visual::shade(cfg.visual,text,glyph.index,song,lyricTint(glyph.index,text.glyphs.size(),clock),tr);auto exit=visual::retire(cfg.visual.exit,life,text.glyphs.size()>1?float(glyph.index)/float(text.glyphs.size()-1):0,text.textSeed+uint32_t(glyph.index)*257);auto im=image(dev,text.glyphs[glyph.index].text);float size=textScale*frame.scale*exit.scale;float y=top+(tr?layout.height*place.scale*cfg.visual.originalSize+cfg.visual.translationGap:0)+(glyph.y+cfg.size*.5f)*textScale-im.height*size*.5f+(frame.y+exit.y)*height/1080.f;styled(dev,im,place.x+(glyph.x+glyph.width*.5f)*textScale-im.width*size*.5f+(frame.x+exit.x)*height/1080.f,y,size,cfg.opacity*frame.alpha*exit.alpha*tone.alpha,tone.color,frame.rotation,tone.glow,tr&&!cfg.visual.translationFollow?cfg.visual.translationColor:cfg.accent);}};
@@ -1082,7 +1085,8 @@ bool prepareRender(IDirect3DDevice9* dev,const PresentInfo* present,RenderPlan& 
  auto& preview=plan.preview;preview=positionPreview.load()||wallPositionPreview.load();bool escapeDown=(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0;if(preview&&!nativeHud.isOpen()&&escapeDown&&!escapeHeld){positionPreview=false;wallPositionPreview=false;preview=false;}escapeHeld=escapeDown;
  if(displayResetRequested.exchange(false)){cinematicRender.reset();worldPeakEntries.clear();entityPeakEntries.clear();worldLyricLifecycle.reset();entityLyricLifecycle.reset();wallTextState.reset();anchors.reset();entityTracker.reset();playbackCursor={};playbackDisplay={};peakIndex=-1;visibleLyricIndex=-1;++layoutGeneration;}
  auto currentSettings=std::atomic_load(&settings);
- if(renderedSettings!=currentSettings){const bool rasterChanged=!renderedSettings||cfg.size!=currentSettings->size||cfg.lyricFont!=currentSettings->lyricFont||cfg.glow!=currentSettings->glow||(cfg.glow&&cfg.glowRadius!=currentSettings->glowRadius);cfg=*currentSettings;if(rasterChanged)clear();++layoutGeneration;renderedSettings=currentSettings;}
+ const bool reloadFont=fontReloadRequested.exchange(false);
+ if(renderedSettings!=currentSettings||reloadFont){const bool fontChanged=reloadFont||!renderedSettings||cfg.size!=currentSettings->size||cfg.lyricFont!=currentSettings->lyricFont;const bool rasterChanged=fontChanged||cfg.glow!=currentSettings->glow||(cfg.glow&&cfg.glowRadius!=currentSettings->glowRadius);cfg=*currentSettings;if(rasterChanged)clearGlyphTextures();if(fontChanged)clearGlyphFont();++layoutGeneration;renderedSettings=currentSettings;}
  auto& wallMode=plan.wallMode;wallMode=source_walls::enabled.load();
  auto& notice=plan.notice;notice=std::atomic_load(&menuNotice);
  auto& showNotice=plan.showNotice;const auto tick=uint64_t(now());showNotice=!notice->text.empty()&&tick>=notice->tick&&tick-notice->tick<2000;
@@ -1198,6 +1202,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  return FAILED(restoration)?E_UNEXPECTED:result;
 }
 bool load(const std::filesystem::path& pluginDirectory){try{directory=pluginDirectory/L"L4D2DangoMusic";auto path=directory/L"config.json";
+ std::error_code fontDirectoryError;std::filesystem::create_directories(directory/L"fonts",fontDirectoryError);
  if(std::filesystem::exists(path)){std::ifstream f(path);cfg=decodeConfig(nlohmann::json::parse(f));}
  std::atomic_store(&settings,std::make_shared<const Config>(cfg));std::atomic_store(&savedSettings,std::filesystem::exists(path)?std::make_shared<const Config>(cfg):std::shared_ptr<const Config>{});source_walls::configure(cfg);nativeHud.loadAppearance(cfg.hud);externalCameraTest.store(cfg.cinematicEnabled);
 
@@ -1214,7 +1219,7 @@ namespace {
 // released its resources. Settings/preview/notice/playback changes wake it.
 thread_local bool renderIdle=false;
 bool canSkipIdleRender(){
- if(!renderIdle||worldFollowPreview.load())return false;
+ if(!renderIdle||worldFollowPreview.load()||fontReloadRequested.load())return false;
  runtime_demand::IdleInput i;i.previouslyIdle=true;
  i.resetPending=displayResetRequested.load()||resetDisplayRevision.load();
  i.preview=positionPreview.load()||wallPositionPreview.load()||followPositionPreview.load();i.menu=nativeHud.isOpen();
@@ -1399,7 +1404,7 @@ const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr
  if(id==5070){
   const auto resolved=std::atomic_load(&fontResolution);
   const bool pending=resolved->requested!=c.lyricFont||(!resolved->fallback&&resolved->actual.empty());
-  std::string status=pending?u8"等待字体加载":(resolved->fallback?(resolved->actual.empty()?u8"加载失败 · 无可用字体":u8"加载失败 · 已回退 "):u8"实际字体 · ")+resolved->actual;
+  std::string status=(pending||fontReloadRequested.load())?u8"等待字体加载":(resolved->fallback?(resolved->actual.empty()?u8"加载失败 · 无可用字体":u8"加载失败 · 已回退 "):u8"实际字体 · ")+resolved->actual;
   hud::Document doc{u8"歌词字体 · 全局",{
    {menus::value(u8"当前字体",c.lyricFont.face),0},
    {u8"选择系统字体",5071},{u8"选择自定义字体文件",5072},
@@ -1427,12 +1432,13 @@ const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr
   }
   doc.note=u8"当前： "+fontmenu::shortLabel(c.lyricFont.face)+u8" · "+std::to_string(count)+u8" 项；选择即预览";
   if(id==5072)doc.note+=u8"；可信字体放入 fonts 目录";
+  const auto resolved=std::atomic_load(&fontResolution);if(resolved->requested==c.lyricFont&&resolved->fallback)doc.note+=u8"；加载失败，已回退";
   if(doc.rows.empty())doc.rows.push_back({u8"未发现可用字体",0});
   return menuPage(doc);
  }
  if((id>=72000&&id<72512)||(id>=73000&&id<73512)){
   const auto& choices=id<73000?systemFontChoices:privateFontChoices;size_t index=size_t(id-(id<73000?72000:73000));
-  if(index<choices.size()){c.lyricFont.face=choices[index].face;c.lyricFont.file=choices[index].file;changeSettings(c);}
+  if(index<choices.size()){auto previous=c.lyricFont;c.lyricFont.face=choices[index].face;c.lyricFont.file=choices[index].file;if(previous!=c.lyricFont)changeSettings(c);else {auto resolved=std::atomic_load(&fontResolution);if(resolved->fallback)fontReloadRequested=true;}}
   return nullptr;
  }
  if(id>=71000&&id<=71005){
@@ -1440,9 +1446,9 @@ const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr
   case 71001:c.lyricFont.italic=!c.lyricFont.italic;break;
   case 71002:c.lyricFont.spacing=std::max(-8,c.lyricFont.spacing-1);break;
   case 71003:c.lyricFont.spacing=std::min(24,c.lyricFont.spacing+1);break;
-  case 71004:systemFontsScanned=privateFontsScanned=false;systemFontChoices.clear();privateFontChoices.clear();return nullptr;
+  case 71004:systemFontsScanned=privateFontsScanned=false;systemFontChoices.clear();privateFontChoices.clear();if(!c.lyricFont.file.empty()||std::atomic_load(&fontResolution)->fallback)fontReloadRequested=true;return nullptr;
   case 71005:c.lyricFont={};break;}
-  changeSettings(c);return nullptr;
+  if(c.lyricFont!=std::atomic_load(&settings)->lyricFont)changeSettings(c);return nullptr;
  }
  if(id==9751){
   c.cinematicEnabled=!c.cinematicEnabled;changeSettings(c);
@@ -1697,6 +1703,9 @@ const char* menuAction(void* argument){
  if(!hud::opensChild(id)&&id){auto c=*std::atomic_load(&settings);std::string text=u8"设置已实时应用";
  auto status=[&](const char* label,bool value){text=std::string(label)+(value?u8"：已开启":u8"：已关闭");};
  switch(id){case 847:case 820:case 821:case 822:case 823:case 824:case 825:case 826:case 827:case 828:case 829:case 830:case 831:case 832:case 833:case 840:case 841:case 842:case 843:case 844:case 845:case 846:text=followNotice.empty()?u8"实体跟随设置已应用":followNotice;break;case 801:status(u8"实体诊断采集",source_entities::enabled.load());break;case 802:text=u8"已请求后台导出当前实体快照";break;case 1:status(u8"歌词显示",c.enabled);break;case 2:status(u8"翻译",c.translation);break;case 3:status(u8"抖动",c.wiggle);break;case 4:status(u8"弹跳",c.pop);break;case 5:status(u8"歌名",c.showTitle);break;case 6:status(u8"作者",c.showArtist);break;case 7:status(u8"世界歌词",c.worldLyrics);break;case 8:status(u8"柔光",c.glow);break;case 9:status(u8"靠近后退（悬浮世界歌词）",c.keepAway);break;case 28:status(u8"按演唱进度显字",c.progressiveReveal);break;case 29:status(u8"沿用可见锚点",c.reuseVisibleAnchor);break;case 32:text=c.fallbackReveal?u8"无逐字时间轴：估算渐显":u8"无逐字时间轴：整句显示";break;case 18:case 2098:text=u8"已提交保存设置";break;case 2099:text=u8"已结束位置预览";break;case 700:status(u8"场景挂画",c.wallEnabled);break;case 702:text=c.wallLiveLyrics?u8"挂画内容：歌词轮换":u8"挂画内容：固定示例";break;case 703:status(u8"挂画背景",c.wallBackdrop);break;case 705:status(u8"挂画调试标识",c.wallDebug);break;case 709:text=c.wallAutomatic?u8"自动寻找墙面":u8"手动挂画轮换";break;case 710:status(u8"新句无墙面时固定世界歌词",c.wallFallback);break;case 704:text=u8"已请求清空挂画，下一句重新寻找墙面";break;default:break;}
+ if(id==71004)text=u8"字体列表已刷新";
+ if(id==71005)text=u8"已恢复默认字体";
+ if((id>=72000&&id<72512)||(id>=73000&&id<73512))text=u8"已选择字体： "+c.lyricFont.face;
  if(id==9751)text=externalCameraTest.load()?u8"运镜已启动，关闭菜单后等待接管":u8"运镜已关闭";
  if(id==9756)text=c.cinematicKeepFreeCamera?u8"接管后保留自由相机":u8"接管后恢复原生视角";
  if(id==9752)text=c.cinematicLyrics?u8"歌词联动已开启":u8"歌词联动已关闭";
