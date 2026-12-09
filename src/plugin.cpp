@@ -255,6 +255,8 @@ struct AtlasPage {IDirect3DTexture9* texture=nullptr;glyphatlas::Shelf shelf;};
 std::vector<AtlasPage> atlasPages;
 bool atlasUnavailable=false;
 HDC glyphDC=nullptr;HFONT glyphFont=nullptr;HGDIOBJ glyphPreviousFont=nullptr;
+std::wstring privateGlyphFontPath;
+void releasePrivateGlyphFont(){if(!privateGlyphFontPath.empty()){RemoveFontResourceExW(privateGlyphFontPath.c_str(),FR_PRIVATE,nullptr);privateGlyphFontPath.clear();}}
 void clearAtlas(){
  for(auto& page:atlasPages)if(page.texture)page.texture->Release();
  atlasPages.clear();atlasUnavailable=false;
@@ -262,15 +264,46 @@ void clearAtlas(){
  if(glyphFont)DeleteObject(glyphFont);
  if(glyphDC)DeleteDC(glyphDC);
  glyphDC=nullptr;glyphFont=nullptr;glyphPreviousFont=nullptr;
+ releasePrivateGlyphFont();
 }
 bool prepareGlyphDC(){
  if(glyphDC&&glyphFont)return true;
  glyphDC=CreateCompatibleDC(nullptr);if(!glyphDC)return false;
- glyphFont=CreateFontW(-cfg.size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei");
- if(!glyphFont){DeleteDC(glyphDC);glyphDC=nullptr;return false;}
- glyphPreviousFont=SelectObject(glyphDC,glyphFont);
- if(!glyphPreviousFont||glyphPreviousFont==HGDI_ERROR){DeleteObject(glyphFont);DeleteDC(glyphDC);glyphFont=nullptr;glyphDC=nullptr;glyphPreviousFont=nullptr;return false;}
- return true;
+ const auto& spec=cfg.lyricFont;
+ auto selectFont=[&](const wchar_t* face,int weight,bool italic,bool strict){
+  auto font=CreateFontW(-cfg.size,0,0,0,weight,italic?TRUE:FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,face);
+  if(!font)return false;
+  auto previous=SelectObject(glyphDC,font);
+  if(!previous||previous==HGDI_ERROR){DeleteObject(font);return false;}
+  wchar_t actual[LF_FACESIZE]{};
+  if(strict&&(!GetTextFaceW(glyphDC,LF_FACESIZE,actual)||CompareStringOrdinal(face,-1,actual,-1,TRUE)!=CSTR_EQUAL)){
+   SelectObject(glyphDC,previous);DeleteObject(font);return false;
+  }
+  glyphFont=font;glyphPreviousFont=previous;return true;
+ };
+ // The default path is deliberately identical to v1.2.1.
+ if(spec==LyricFont{}){
+  if(selectFont(L"Microsoft YaHei",FW_NORMAL,false,false))return true;
+ }else{
+  auto face=wide(spec.face);bool ready=!face.empty()&&face.size()<LF_FACESIZE;
+  if(ready&&!spec.file.empty()){
+   ready=false;
+   if(validFontFile(spec.file)){
+    try{
+     const auto path=directory/L"fonts"/std::filesystem::u8path(spec.file);
+     std::error_code ec;const auto bytes=std::filesystem::file_size(path,ec);
+     if(!ec&&bytes>0&&bytes<=64u*1024u*1024u&&std::filesystem::is_regular_file(path,ec)&&!ec){
+      auto native=path.wstring();
+      if(AddFontResourceExW(native.c_str(),FR_PRIVATE,nullptr)>0){privateGlyphFontPath=std::move(native);ready=true;}
+     }
+    }catch(const std::exception&){ready=false;}
+   }
+  }
+  if(ready&&selectFont(face.c_str(),spec.weight,spec.italic,true))return true;
+  releasePrivateGlyphFont();
+  if(selectFont(L"Microsoft YaHei",FW_NORMAL,false,false))return true;
+ }
+ DeleteDC(glyphDC);glyphDC=nullptr;return false;
 }
 // Upload only the occupied rectangle; preserve all already-cached atlas pixels.
 // Use DEFAULT texture + SYSTEMMEM staging, not DISCARD on a shared texture.
@@ -330,6 +363,7 @@ Image raster(IDirect3DDevice9* dev,const std::string& text){
  auto w=wide(text);if(w.empty()||w.size()>1024)return {};
  if(!prepareGlyphDC())return {};HDC dc=glyphDC;
  SIZE size{};GetTextExtentPoint32W(dc,w.data(),static_cast<int>(w.size()),&size);int width=std::clamp<int>(size.cx+32,32,4096),height=cfg.size+32;
+ if(cfg.lyricFont!=LyricFont{})height=std::max(height,int(size.cy)+32);
  if(height<=0||height>4096)return {};
  BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=width;bi.bmiHeader.biHeight=-height;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;void* bits=nullptr;
  HBITMAP bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&bits,nullptr,0);Image result;
@@ -1022,7 +1056,7 @@ bool prepareRender(IDirect3DDevice9* dev,const PresentInfo* present,RenderPlan& 
  auto& preview=plan.preview;preview=positionPreview.load()||wallPositionPreview.load();bool escapeDown=(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0;if(preview&&!nativeHud.isOpen()&&escapeDown&&!escapeHeld){positionPreview=false;wallPositionPreview=false;preview=false;}escapeHeld=escapeDown;
  if(displayResetRequested.exchange(false)){cinematicRender.reset();worldPeakEntries.clear();entityPeakEntries.clear();worldLyricLifecycle.reset();entityLyricLifecycle.reset();wallTextState.reset();anchors.reset();entityTracker.reset();playbackCursor={};playbackDisplay={};peakIndex=-1;visibleLyricIndex=-1;++layoutGeneration;}
  auto currentSettings=std::atomic_load(&settings);
- if(renderedSettings!=currentSettings){const bool rasterChanged=!renderedSettings||cfg.size!=currentSettings->size||cfg.glow!=currentSettings->glow||(cfg.glow&&cfg.glowRadius!=currentSettings->glowRadius);cfg=*currentSettings;if(rasterChanged)clear();++layoutGeneration;renderedSettings=currentSettings;}
+ if(renderedSettings!=currentSettings){const bool rasterChanged=!renderedSettings||cfg.size!=currentSettings->size||cfg.lyricFont!=currentSettings->lyricFont||cfg.glow!=currentSettings->glow||(cfg.glow&&cfg.glowRadius!=currentSettings->glowRadius);cfg=*currentSettings;if(rasterChanged)clear();++layoutGeneration;renderedSettings=currentSettings;}
  auto& wallMode=plan.wallMode;wallMode=source_walls::enabled.load();
  auto& notice=plan.notice;notice=std::atomic_load(&menuNotice);
  auto& showNotice=plan.showNotice;const auto tick=uint64_t(now());showNotice=!notice->text.empty()&&tick>=notice->tick&&tick-notice->tick<2000;
