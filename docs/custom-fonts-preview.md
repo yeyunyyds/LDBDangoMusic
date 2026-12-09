@@ -9,7 +9,8 @@ Exit L4D2 and edit `bin/neko/plugins/L4D2DangoMusic/config.json`:
   "face": "Microsoft YaHei",
   "file": "",
   "weight": 400,
-  "italic": false
+  "italic": false,
+  "spacing": 0
 }
 ```
 
@@ -17,4 +18,4 @@ For an installed font specify its Windows font family name in `face`. For a priv
 
 Font changes invalidate the glyph atlas and layout revision through the existing render settings boundary. Private resources are released after deselecting/deleting the GDI font. Existing visual presets retain the selected font. No new game hooks, executable or DLL dependencies.
 
-Not yet implemented: menu selection, font enumeration, immediate preview, explicit missing-glyph fallback, character spacing, diagnostics of the actual resolved face. GDI font linking may provide some fallback but is not guaranteed for every script. Windows runtime testing is required (including font height/overhang, mixed scripts, TTC, and reset/unload behavior). No release claim.
+Game menu: Appearance & Presets → Lyric Font. Select installed fonts or private font families discovered in the fonts folder, preview immediately, change weight/italic/spacing, refresh the list, or restore default. Save from the root menu. Explicit missing-BMP-glyph fallback uses Microsoft YaHei; multi-codepoint runs and supplementary characters use GDI font linking. Full complex-script shaping and all-script coverage are not guaranteed. The family catalog reads bounded SFNT/TTC name tables without loading every private file. Actual font resolution and visual metrics still need runtime verification. Windows runtime testing is required (including font height/overhang, mixed scripts, TTC, and reset/unload behavior). No release claim.

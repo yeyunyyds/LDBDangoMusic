@@ -257,12 +257,16 @@ std::vector<AtlasPage> atlasPages;
 bool atlasUnavailable=false;
 HDC glyphDC=nullptr;HFONT glyphFont=nullptr;HGDIOBJ glyphPreviousFont=nullptr;
 std::wstring privateGlyphFontPath;
+HFONT fallbackGlyphFont=nullptr;
+int glyphLineHeight=0;
 void releasePrivateGlyphFont(){if(!privateGlyphFontPath.empty()){RemoveFontResourceExW(privateGlyphFontPath.c_str(),FR_PRIVATE,nullptr);privateGlyphFontPath.clear();}}
 void clearAtlas(){
  for(auto& page:atlasPages)if(page.texture)page.texture->Release();
  atlasPages.clear();atlasUnavailable=false;
  if(glyphDC&&glyphPreviousFont)SelectObject(glyphDC,glyphPreviousFont);
  if(glyphFont)DeleteObject(glyphFont);
+ if(fallbackGlyphFont)DeleteObject(fallbackGlyphFont);
+ fallbackGlyphFont=nullptr;glyphLineHeight=0;
  if(glyphDC)DeleteDC(glyphDC);
  glyphDC=nullptr;glyphFont=nullptr;glyphPreviousFont=nullptr;
  releasePrivateGlyphFont();
@@ -280,7 +284,9 @@ bool prepareGlyphDC(){
   if(strict&&(!GetTextFaceW(glyphDC,LF_FACESIZE,actual)||CompareStringOrdinal(face,-1,actual,-1,TRUE)!=CSTR_EQUAL)){
    SelectObject(glyphDC,previous);DeleteObject(font);return false;
   }
-  glyphFont=font;glyphPreviousFont=previous;return true;
+  glyphFont=font;glyphPreviousFont=previous;
+  TEXTMETRICW tm{};if(GetTextMetricsW(glyphDC,&tm))glyphLineHeight=tm.tmHeight+tm.tmExternalLeading;
+  return true;
  };
  // The default path is deliberately identical to v1.2.1.
  if(spec==LyricFont{}){
@@ -306,6 +312,7 @@ bool prepareGlyphDC(){
  }
  DeleteDC(glyphDC);glyphDC=nullptr;return false;
 }
+float lyricLineHeight(){if(cfg.lyricFont==LyricFont{})return cfg.size*1.35f;if(!prepareGlyphDC())return cfg.size*1.35f;return std::max(cfg.size*1.35f,float(glyphLineHeight));}
 // Upload only the occupied rectangle; preserve all already-cached atlas pixels.
 // Use DEFAULT texture + SYSTEMMEM staging, not DISCARD on a shared texture.
 IDirect3DTexture9* uploadGlyph(IDirect3DDevice9* dev,int width,int height,const std::vector<DWORD>& pixels,glyphatlas::UV& uv){
@@ -363,7 +370,20 @@ void trimGlyphCache(){constexpr size_t maxBytes=64u*1024u*1024u;constexpr size_t
 Image raster(IDirect3DDevice9* dev,const std::string& text){
  auto w=wide(text);if(w.empty()||w.size()>1024)return {};
  if(!prepareGlyphDC())return {};HDC dc=glyphDC;
- SIZE size{};GetTextExtentPoint32W(dc,w.data(),static_cast<int>(w.size()),&size);int width=std::clamp<int>(size.cx+32,32,4096),height=cfg.size+32;
+ // Missing single BMP glyphs explicitly fall back; complex text uses GDI linking.
+ struct RestoreFont {HDC dc;HGDIOBJ previous=nullptr;~RestoreFont(){if(previous&&previous!=HGDI_ERROR)SelectObject(dc,previous);}} restore{dc};
+ if(cfg.lyricFont!=LyricFont{}&&w.size()==1&&w[0]>=32&&!(w[0]>=0xd800&&w[0]<=0xdfff)){
+  WORD index=0;
+  if(GetGlyphIndicesW(dc,w.data(),1,&index,GGI_MARK_NONEXISTING_GLYPHS)!=GDI_ERROR&&index==0xffff){
+   if(!fallbackGlyphFont)fallbackGlyphFont=CreateFontW(-cfg.size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei");
+   if(fallbackGlyphFont)restore.previous=SelectObject(dc,fallbackGlyphFont);
+  }
+ }
+ SIZE size{};if(!GetTextExtentPoint32W(dc,w.data(),static_cast<int>(w.size()),&size))return {};
+ const int spacing=cfg.lyricFont.spacing;
+ struct RestoreSpacing {HDC dc;int old=0;bool active=false;~RestoreSpacing(){if(active)SetTextCharacterExtra(dc,old);}} spacingGuard{dc};
+ if(spacing&&w.size()>1){auto old=SetTextCharacterExtra(dc,spacing);if(old!=int(0x80000000u)){spacingGuard.old=old;spacingGuard.active=true;GetTextExtentPoint32W(dc,w.data(),static_cast<int>(w.size()),&size);}}
+ int width=std::clamp<int>(size.cx+32,32,4096),height=cfg.size+32;
  if(cfg.lyricFont!=LyricFont{})height=std::max(height,int(size.cy)+32);
  if(height<=0||height>4096)return {};
  BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=width;bi.bmiHeader.biHeight=-height;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;void* bits=nullptr;
@@ -375,7 +395,7 @@ Image raster(IDirect3DDevice9* dev,const std::string& text){
   PatBlt(dc,0,0,width,height,BLACKNESS);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));TextOutW(dc,16,16,w.data(),static_cast<int>(w.size()));GdiFlush();
   std::vector<DWORD> pixels(size_t(width)*height);auto src=static_cast<DWORD*>(bits);
   for(size_t i=0;i<pixels.size();++i){DWORD alpha=std::max({src[i]&255,(src[i]>>8)&255,(src[i]>>16)&255});pixels[i]=(alpha<<24)|0xffffff;}
-  result.width=width;result.height=height;result.advance=float(size.cx);
+  result.width=width;result.height=height;result.advance=float(std::max(0,int(size.cx)+(w.size()==1?spacing:0)));
   result.texture=uploadGlyph(dev,width,height,pixels,result.uv);
   if(result.texture&&cfg.glow){
    std::vector<float> mask(pixels.size());for(size_t i=0;i<mask.size();++i)mask[i]=float(pixels[i]>>24)/255;
@@ -465,7 +485,7 @@ void peakFrame(IDirect3DDevice9* dev,const State& state,int at,int64_t song,bool
  auto entry=std::make_unique<PeakEntry>(line,next,lease.index,clock,world?(attached?*attached:anchors.current):Vec3{},camera.epoch);entry->leaseId=lease.id;entry->retired=lease.retired;entry->exitLinger=lease.lingerMs;entry->exitFade=lease.fadeMs;entry->slot=lease.slot;entry->world=world;
  if(world&&!attached&&cfg.keepAway){entry->anchor=peak::keepDistance(entry->anchor,pose,cfg.layout.lyrics[lease.slot].distance);if(lease.retired<0){anchors.slots.remember(lease.slot,entry->anchor);anchors.current=entry->anchor;}}
  auto position=attached?ComponentPosition{.5f,.44f,200,attachmentSize}:cfg.layout.lyrics[lease.slot];auto initial=screenComponent(position,width,height,cfg.size);if(world)worldComponent(camera,entry->anchor,position,width,height,cfg.worldHeight,cfg.size,initial);float maxPixels=width*cfg.width*cfg.lineWidthScale/std::max(initial.scale,.02f);
- entry->layout=peak::layout(entry->animation.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.originalSize,cfg.size*1.35f);entry->translationLayout=peak::layout(entry->translated.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.translationSize,cfg.size*1.35f);entry->measureRevision=layoutGeneration;if(cfg.visual.smoothScale&&previousSize>0){entry->sizeMotion.value=previousSize;entry->sizeMotion.last=clock-1./60.;}if(!attached&&cfg.lyricMove&&previousReady){Vec3 destination=world?entry->anchor:Vec3{position.x,position.y,0};entry->travel.begin(previousPoint,destination,clock);}peakEntries.push_back(std::move(entry));}
+ entry->layout=peak::layout(entry->animation.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.originalSize,lyricLineHeight());entry->translationLayout=peak::layout(entry->translated.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.translationSize,lyricLineHeight());entry->measureRevision=layoutGeneration;if(cfg.visual.smoothScale&&previousSize>0){entry->sizeMotion.value=previousSize;entry->sizeMotion.last=clock-1./60.;}if(!attached&&cfg.lyricMove&&previousReady){Vec3 destination=world?entry->anchor:Vec3{position.x,position.y,0};entry->travel.begin(previousPoint,destination,clock);}peakEntries.push_back(std::move(entry));}
  visibleLyricIndex=at;
  for(size_t i=0;i<peakEntries.size();){auto& entry=*peakEntries[i];ExitFrame life;if(entry.retired>=0)life=exitFrame((clock-entry.retired)*1000,entry.exitLinger,entry.exitFade);
  if(life.done){peakEntries.erase(peakEntries.begin()+i);continue;}++i;
@@ -474,7 +494,7 @@ void peakFrame(IDirect3DDevice9* dev,const State& state,int at,int64_t song,bool
  if(world){if(attached){entry.anchor=*attached;}
  if(!attached&&entry.retired<0&&refreshWorldComponentAnchor(camera,pose,position,entry.anchor,cfg.reuseVisibleAnchor,cfg.reuseDistanceFactor,clock,entry.lastPlaced,cfg.reanchorMs)){anchors.slots.remember(entry.slot,entry.anchor);anchors.current=entry.anchor;}
  if(!attached&&cfg.keepAway){entry.anchor=peak::keepDistance(entry.anchor,pose,position.distance);if(entry.retired<0){anchors.slots.remember(entry.slot,entry.anchor);anchors.current=entry.anchor;}}if(!worldComponent(camera,(!attached&&entry.travel.active)?entry.travel.at(clock,cfg.moveMs/1000.f,cfg.moveCurve):entry.anchor,position,width,height,cfg.worldHeight,cfg.size,place))continue;}
- if(entry.measureRevision!=layoutGeneration){float maxPixels=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);entry.layout=peak::layout(entry.animation.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.originalSize,cfg.size*1.35f);entry.translationLayout=peak::layout(entry.translated.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.translationSize,cfg.size*1.35f);entry.measureRevision=layoutGeneration;}
+ if(entry.measureRevision!=layoutGeneration){float maxPixels=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);entry.layout=peak::layout(entry.animation.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.originalSize,lyricLineHeight());entry.translationLayout=peak::layout(entry.translated.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.translationSize,lyricLineHeight());entry.measureRevision=layoutGeneration;}
  float scale=entry.sizeMotion.sample(place.scale*cfg.size,clock,cfg.visual.smoothScale,cfg.visual.smoothMs)/cfg.size,center=place.x,top=place.y-entry.layout.height*scale*cfg.visual.originalSize*.5f;top+=visual::bobOffset(cfg.visual,clock,0)*height;
  top-=(cfg.visual.exit==0?life.lift:0)*(world?20.f*scale*cfg.size/cfg.worldHeight:height*.025f);
  auto drawLine=[&](const peak::Animation& animation,peak::VisibleAnimation& motion,const peak::Layout& layout,bool translated){
@@ -505,7 +525,7 @@ void drawPositionPreview(IDirect3DDevice9* dev,const GameCameraFrame& camera,boo
  for(int i=0;i<cfg.layout.lyricCount;++i){const auto& position=cfg.layout.lyrics[i];auto place=screenComponent(position,width,height,cfg.size);
  if(world){Vec3 anchor;if(!componentAnchor(camera,pose,position,anchor)||!worldComponent(camera,anchor,position,width,height,cfg.worldHeight,cfg.size,place))continue;}
  Line line;line.text=u8"歌词 "+std::to_string(i+1)+u8" · 这是一句预览歌词";line.translation="Translation preview · "+std::to_string(i+1);auto chars=graphemes(line.text);int ordinal=0;for(auto& ch:chars)if(!peak::blank(ch)){int64_t onset=int64_t(ordinal++)*180;line.words.push_back({onset,180,ch.text});}peak::Animation animation(line,4000);auto translated=peak::translationAnimation(animation,line.translation,4000);
- auto measure=[&](const std::string& glyph){return image(dev,glyph).advance;};float maxWidth=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);auto layout=peak::layout(animation.glyphs,measure,maxWidth/cfg.visual.originalSize,cfg.size*1.35f);auto translatedLayout=peak::layout(translated.glyphs,measure,maxWidth/cfg.visual.translationSize,cfg.size*1.35f);
+ auto measure=[&](const std::string& glyph){return image(dev,glyph).advance;};float maxWidth=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);auto layout=peak::layout(animation.glyphs,measure,maxWidth/cfg.visual.originalSize,lyricLineHeight());auto translatedLayout=peak::layout(translated.glyphs,measure,maxWidth/cfg.visual.translationSize,lyricLineHeight());
  float top=place.y-layout.height*place.scale*cfg.visual.originalSize*.5f+(moving?visual::bobOffset(cfg.visual,clock,0)*height:0);float life=moving&&song>=3000?exitFrame(double(song-3000),0,cfg.transition).alpha:1;
  auto previewLine=[&](const peak::Animation& text,peak::VisibleAnimation& motion,const peak::Layout& measured,bool tr){float textScale=place.scale*(tr?cfg.visual.translationSize:cfg.visual.originalSize);for(const auto& glyph:measured.glyphs){auto frame=moving?peak::revealFrame(motion,text,glyph.index,song,clock,cfg.animationSpeed,cfg.progressiveReveal,!tr&&cfg.pop,!tr&&cfg.wiggle,cfg.wiggleFrequency,cfg.wiggleAmount,cfg.fallbackReveal):peak::GlyphFrame{1,1,0,0,0};if(frame.alpha<=0)continue;if(moving)frame.alpha*=visual::entrance(cfg.visual,motion,glyph.index,clock);if(!tr&&cfg.pop)frame.scale=1+(frame.scale-1)*cfg.visual.popStrength;auto tone=visual::shade(cfg.visual,text,glyph.index,song,lyricTint(glyph.index,text.glyphs.size(),clock),tr);auto exit=visual::retire(cfg.visual.exit,life,text.glyphs.size()>1?float(glyph.index)/float(text.glyphs.size()-1):0,text.textSeed+uint32_t(glyph.index)*257);auto im=image(dev,text.glyphs[glyph.index].text);float size=textScale*frame.scale*exit.scale;float y=top+(tr?layout.height*place.scale*cfg.visual.originalSize+cfg.visual.translationGap:0)+(glyph.y+cfg.size*.5f)*textScale-im.height*size*.5f+(frame.y+exit.y)*height/1080.f;styled(dev,im,place.x+(glyph.x+glyph.width*.5f)*textScale-im.width*size*.5f+(frame.x+exit.x)*height/1080.f,y,size,cfg.opacity*frame.alpha*exit.alpha*tone.alpha,tone.color,frame.rotation,tone.glow,tr&&!cfg.visual.translationFollow?cfg.visual.translationColor:cfg.accent);}};
  previewLine(animation,motions[i],layout,false);if(moving||cfg.translation)previewLine(translated,translationMotions[i],translatedLayout,true);
@@ -670,8 +690,8 @@ void prepareFollowWorld(IDirect3DDevice9* dev,const GameCameraFrame& camera,cons
   auto s=std::make_unique<WallSentence>(line,next,state);
   auto measure=[&](const std::string& g){return image(dev,g).advance;};
   const float maxPixels=cfg.size*(capacity==1?24.f:14.f)*cfg.lineWidthScale;
-  s->originalLayout=peak::layout(s->original.glyphs,measure,maxPixels/cfg.visual.originalSize,cfg.size*1.35f);
-  s->translationLayout=peak::layout(s->translated.glyphs,measure,maxPixels/cfg.visual.translationSize,cfg.size*1.35f);
+  s->originalLayout=peak::layout(s->original.glyphs,measure,maxPixels/cfg.visual.originalSize,lyricLineHeight());
+  s->translationLayout=peak::layout(s->translated.glyphs,measure,maxPixels/cfg.visual.translationSize,lyricLineHeight());
   w.entries.push_back({l.id,std::move(s)});
  }
  if(w.quads.capacity()<4096)w.quads.reserve(4096);
@@ -865,7 +885,7 @@ void drawWallContents(IDirect3DDevice9* dev,const wall::Panel& panel,const GameC
  if(preview||cfg.showTitle)wallPositionedText(dev,panel,camera,width,height,limited(sentence.title),layout.title,.12f,(DWORD(255*opacity)<<24)|(cfg.textColor&0xffffff));
  if(preview||cfg.showArtist)wallPositionedText(dev,panel,camera,width,height,limited(sentence.artist),layout.artist,.09f,(DWORD(255*opacity)<<24)|(cfg.accent&0xffffff));
  auto measure=[&](const std::string& text){return image(dev,text).advance;};float maxPixels=cfg.size*18.f*cfg.lineWidthScale;
- if(!sentence.layoutReady||sentence.layoutRevision!=layoutGeneration){sentence.originalLayout=peak::layout(sentence.original.glyphs,measure,maxPixels/cfg.visual.originalSize,cfg.size*1.35f);sentence.translationLayout=peak::layout(sentence.translated.glyphs,measure,maxPixels/cfg.visual.translationSize,cfg.size*1.35f);sentence.layoutRevision=layoutGeneration;sentence.layoutReady=true;}
+ if(!sentence.layoutReady||sentence.layoutRevision!=layoutGeneration){sentence.originalLayout=peak::layout(sentence.original.glyphs,measure,maxPixels/cfg.visual.originalSize,lyricLineHeight());sentence.translationLayout=peak::layout(sentence.translated.glyphs,measure,maxPixels/cfg.visual.translationSize,lyricLineHeight());sentence.layoutRevision=layoutGeneration;sentence.layoutReady=true;}
  const auto& original=sentence.originalLayout;const auto& translation=sentence.translationLayout;
  bool showTranslation=(preview||cfg.translation)&&!translation.glyphs.empty();float widest=1;for(auto row:original.rows)widest=std::max(widest,row*cfg.visual.originalSize);if(showTranslation)for(auto row:translation.rows)widest=std::max(widest,row*cfg.visual.translationSize);
  float contentHeight=original.height*cfg.visual.originalSize+(showTranslation?cfg.visual.translationGap+translation.height*cfg.visual.translationSize:0);float unit=std::min(panel.width*.9f/widest,panel.height*.62f/std::max(contentHeight,1.f));unit=std::min(unit,panel.height*.27f/std::max(cfg.size,1))*layout.lyrics.size;
