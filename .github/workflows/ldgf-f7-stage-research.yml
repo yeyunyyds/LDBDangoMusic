@@ -1,0 +1,45 @@
+name: DangoMusic optional LDGF F7 stage receipt (research only)
+on:
+  push:
+    branches: [research/ldgf-f7-stage-bridge]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  x86-research:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install x86 Windows cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-i686-posix
+      - name: Run strict wire/cadence unit test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -pedantic -Werror tests/ldgf_f7_contract_test.cpp -o /tmp/dango-ldgf-f7-test
+          /tmp/dango-ldgf-f7-test
+      - name: Build opt-in post-scene witness x86 DLL
+        env:
+          DANGO_CXX: i686-w64-mingw32-g++-posix
+          DANGO_PLUGIN_ONLY: '1'
+          DANGO_LDGF_F7_RESEARCH: '1'
+        run: bash scripts/build-mingw.sh
+      - name: Check DLL identity and isolate research config
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+          b=Path('build/L4D2DangoMusic.dll').read_bytes()
+          assert b[:2]==b'MZ'
+          pe=struct.unpack_from('<I',b,0x3c)[0]
+          assert b[pe:pe+4]==b'PE\x00\x00'
+          assert struct.unpack_from('<H',b,pe+4)[0]==0x14c
+          assert b'DANGO_LDGF_F7_BRIDGE_PILOT_V1' in b
+          assert b'DANGO_PRODUCTION_NO_DIAGNOSTICS' in b
+          print('Research F7 witness x86 producer confirmed')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DangoMusic-LDGF-F7-stage-witness-x86-RESEARCH-ONLY
+          path: build/L4D2DangoMusic.dll
+          if-no-files-found: error

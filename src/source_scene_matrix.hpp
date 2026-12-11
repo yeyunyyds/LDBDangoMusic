@@ -5,6 +5,9 @@
 #include "source_camera.hpp"
 #include "source_scene_policy.hpp"
 #include "plugin_lifetime.hpp"
+#if defined(DANGO_LDGF_F7_RESEARCH)
+#include "ldgf_f7_bridge.hpp"
+#endif
 #include <d3d9.h>
 #include <mutex>
 #include <cstring>
@@ -169,6 +172,13 @@ inline void __fastcall capture(void* self,void*,const void* view){
    }else{++surfaceProbeMisses;}
   }else{++surfaceProbeMisses;}
   latest=next;++captures;
+#if defined(DANGO_LDGF_F7_RESEARCH)
+  // Existing verified post-scene callback, immediately after the original.
+  // This is an opt-in transport observation, not a GPU depth export.
+  // Keep the original world lyrics behavior even if Bridge is unavailable.
+  if(next.surfaces.valid())
+   (void)ldgf_f7::publish(d,f.epoch,f.width,f.height,renderSerial);
+#endif
   // Only a same-thread full-screen main view with a valid D3D framebuffer
   // may attempt direct stage drawing. The consumer must own state restoration.
   if(next.surfaces.valid()){
