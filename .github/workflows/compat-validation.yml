@@ -1,0 +1,24 @@
+name: WorldFollow compatibility validation
+on:
+  push:
+    branches: [experimental/v1.2.2-compat]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native regression suite
+        run: bash scripts/test.sh
+      - name: Install x86 Windows toolchain
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-i686-posix
+      - name: Build plugin
+        run: DANGO_CXX=i686-w64-mingw32-g++-posix DANGO_PLUGIN_ONLY=1 bash scripts/build-mingw.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dango-compat-unverified-dll
+          path: build/L4D2DangoMusic.dll
+          if-no-files-found: error
