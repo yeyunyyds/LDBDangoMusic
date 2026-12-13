@@ -677,6 +677,60 @@ void prepareFollowWorld(IDirect3DDevice9* dev,const GameCameraFrame& camera,cons
  metadata(state.title,cfg.showTitle,45,cfg.textColor,1);metadata(state.artist,cfg.showArtist,32,cfg.accent,.8f);
  w.settingsRef=renderedSettings;w.tick=uint64_t(now());w.ready=true;visibleLyricIndex=at;
 }
+// Reuse the exact same glyph quads, heading and panel geometry on both paths.
+// Present already owns a guarded backbuffer transaction with depth disabled.
+world_follow::Result submitFollowGeometry(IDirect3DDevice9* dev,unsigned width,unsigned height,
+ const GameCameraFrame& frame,const CameraPose& correctedPose,const Config& config,bool early){
+ using Result=world_follow::Result;auto& w=followWorld;
+ // Geometry remains in world space; count submitted quads, not just passes.
+ std::array<wall::Panel,3> panels{w.heading.panel(config.worldFollowLayout,0,config.worldFollowDistance,config.worldFollowTilt,config.worldFollowHeight,config.worldFollowX,config.worldFollowSpacing),w.heading.panel(config.worldFollowLayout,1,config.worldFollowDistance,config.worldFollowTilt,config.worldFollowHeight,config.worldFollowX,config.worldFollowSpacing),w.heading.panel(0,0,config.worldFollowDistance,0,config.worldFollowHeight,config.worldFollowX)};
+
+ auto& vertices=followWorldVertices;vertices.clear();
+ IDirect3DTexture9* texture=nullptr;bool ok=true;
+ size_t submitted=0;bool mayHaveIssued=false;
+ auto flush=[&](){
+  if(vertices.empty())return;
+  const size_t batchQuads=vertices.size()/6;
+  const bool textureReady=ok&&SUCCEEDED(dev->SetTexture(0,texture));
+  // An exception before this boundary has not submitted any primitives.
+  if(textureReady){mayHaveIssued=true;if(early)world_follow::drawMayHaveIssued=true;}
+  if(textureReady&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(vertices.size()/3),vertices.data(),sizeof(Vertex)))){
+   submitted+=batchQuads;w.submittedQuads+=batchQuads;
+  }else{ok=false;++w.drawFailures;}
+  vertices.clear();
+ };
+ for(const auto& q:w.quads){
+  const float scale=config.worldFollowSize;auto panel=panels[q.slot<0?2:std::clamp(q.slot,0,1)];panel.center=panel.center+panel.right*(q.x*scale)+panel.up*(q.y*scale);
+  auto r=panel.right,u=panel.up;panel.right=r*std::cos(q.angle)+u*std::sin(q.angle);panel.up=u*std::cos(q.angle)-r*std::sin(q.angle);panel.width=q.w*scale;panel.height=q.h*scale;
+  Vertex v[6];if(!wallVertices(v,panel,frame,float(width),float(height),q.color,&correctedPose)){
+   ++w.geometryRejects;continue;
+  }
+  ++w.projectedQuads;
+  if(world_follow::viewportOverlap(v,6,float(width),float(height)))++w.onscreenQuads;
+  remapUV(v,6,q.im.uv);
+  if(texture!=q.im.texture||vertices.size()+6>12288){flush();texture=q.im.texture;}
+  if(!ok)break;vertices.insert(vertices.end(),v,v+6);
+ }
+ if(ok)flush();
+ // Partial submission cannot be safely undone without a scene copy. Suppress
+ // duplicate late lyrics even if a draw fails; log once and retry next frame.
+ if(!ok)checked(E_FAIL,27,early?"WorldFollow early draw":"WorldFollow no-depth draw");
+ // Successful setup and matrix validation are NOT evidence that a lyric was
+ // submitted. On a fully clipped/rejected frame return Unavailable so the
+ // caller can apply the user's existing fallback setting.
+ if(!world_follow::submittedAny(submitted)){++w.emptyDraws;return !early&&mayHaveIssued?Result::Handled:Result::Unavailable;}
+ // If an earlier batch succeeded, do not double-submit after a later error.
+ return Result::Handled;
+}
+
+world_follow::Result drawFollowNoDepth(IDirect3DDevice9* dev,unsigned width,unsigned height,const GameCameraFrame& frame){
+ using Result=world_follow::Result;auto& w=followWorld;const auto tick=uint64_t(now());
+ CameraPose pose{};
+ if(!w.ready||w.quads.empty()||w.epoch!=frame.epoch||frame.width!=width||frame.height!=height||!usableCamera(frame,tick,pose))return Result::Unavailable;
+ if(w.preview)w.heading.reset();
+ if(!w.heading.update(frame,pose,tick,cfg.worldFollowMs))return Result::Unavailable;
+ return submitFollowGeometry(dev,width,height,frame,pose,cfg,false);
+}
 world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsigned height){
  // If this scene fails to verify, re-enable legacy sampling on the next
  // render invocation rather than silently relying on the old F7 snapshot.
@@ -750,45 +804,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  // Skip the expensive legacy cViewProj shader probes until that stops being true.
  world_follow::noteSceneProjection(authoritative);
 
- // Geometry remains in world space; count submitted quads, not just passes.
- std::array<wall::Panel,3> panels{w.heading.panel(current->worldFollowLayout,0,current->worldFollowDistance,current->worldFollowTilt,current->worldFollowHeight,current->worldFollowX,current->worldFollowSpacing),w.heading.panel(current->worldFollowLayout,1,current->worldFollowDistance,current->worldFollowTilt,current->worldFollowHeight,current->worldFollowX,current->worldFollowSpacing),w.heading.panel(0,0,current->worldFollowDistance,0,current->worldFollowHeight,current->worldFollowX)};
-
- auto& vertices=followWorldVertices;vertices.clear();
- IDirect3DTexture9* texture=nullptr;bool ok=true;
- size_t submitted=0;
- auto flush=[&](){
-  if(vertices.empty())return;
-  const size_t batchQuads=vertices.size()/6;
-  const bool textureReady=ok&&SUCCEEDED(dev->SetTexture(0,texture));
-  // An exception before this boundary has not submitted any primitives.
-  if(textureReady)world_follow::drawMayHaveIssued=true;
-  if(textureReady&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(vertices.size()/3),vertices.data(),sizeof(Vertex)))){
-   submitted+=batchQuads;w.submittedQuads+=batchQuads;
-  }else{ok=false;++w.drawFailures;}
-  vertices.clear();
- };
- for(const auto& q:w.quads){
-  const float scale=current->worldFollowSize;auto panel=panels[q.slot<0?2:std::clamp(q.slot,0,1)];panel.center=panel.center+panel.right*(q.x*scale)+panel.up*(q.y*scale);
-  auto r=panel.right,u=panel.up;panel.right=r*std::cos(q.angle)+u*std::sin(q.angle);panel.up=u*std::cos(q.angle)-r*std::sin(q.angle);panel.width=q.w*scale;panel.height=q.h*scale;
-  Vertex v[6];if(!wallVertices(v,panel,frame,float(width),float(height),q.color,&correctedPose)){
-   ++w.geometryRejects;continue;
-  }
-  ++w.projectedQuads;
-  if(world_follow::viewportOverlap(v,6,float(width),float(height)))++w.onscreenQuads;
-  remapUV(v,6,q.im.uv);
-  if(texture!=q.im.texture||vertices.size()+6>12288){flush();texture=q.im.texture;}
-  if(!ok)break;vertices.insert(vertices.end(),v,v+6);
- }
- if(ok)flush();
- // Partial submission cannot be safely undone without a scene copy. Suppress
- // duplicate late lyrics even if a draw fails; log once and retry next frame.
- if(!ok)checked(E_FAIL,27,"WorldFollow early draw");
- // Successful setup and matrix validation are NOT evidence that a lyric was
- // submitted. On a fully clipped/rejected frame return Unavailable so the
- // caller can apply the user's existing fallback setting.
- if(!world_follow::submittedAny(submitted)){++w.emptyDraws;return Result::Unavailable;}
- // If an earlier batch succeeded, do not double-submit after a later error.
- return Result::Handled;
+ return submitFollowGeometry(dev,width,height,frame,correctedPose,*current,true);
 }
 
 // Verified F7 single-stage world-lyric renderer. Present owns glyph textures
@@ -800,7 +816,7 @@ bool drawF7Stage(IDirect3DDevice9* dev,const GameCameraFrame& frame) noexcept {
      world_follow::fault.load(std::memory_order_acquire)||
      source_camera::renderScope!=1)return false;
   const auto settingsNow=std::atomic_load(&settings);
-  if(!settingsNow->worldFollow&&!worldFollowPreview.load())return false;
+  if(!settingsNow->worldFollowOcclusion||(!settingsNow->worldFollow&&!worldFollowPreview.load()))return false;
   if(frame.epoch!=followWorld.epoch)return false;
   // An engine-native RenderTriangle can enqueue owned geometry safely;
   // borrowed D3D9 glyph textures cannot be pushed through Source's queue.
@@ -1087,7 +1103,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  if(route!=previousRoute&&(route==4||previousRoute==4)){worldPeakEntries.clear();worldLyricLifecycle.reset();}
  if(!preview&&route!=previousRoute){note(std::string("Lyric route: ")+(route==3?"cinematic":route==4?"world-follow":route==2?"entity":route==1?"wall":"world"));if(previousRoute==0)worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);if(route!=2){entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();}previousRoute=route;}
  if(cfg.enabled&&cfg.worldLyrics&&build::diagnostics&&cfg.debugOverlay&&!preview&&!wallMode){auto status=image(dev,cameraValid?std::string("GAME CAMERA: ACTIVE"):std::string("GAME CAMERA: ")+source_camera::status()+" - screen fallback");draw(dev,status,16,cfg.demo?64.f:16.f,std::min(.65f,desc.Width*.9f/std::max(status.width,1)),.8f,cameraValid?0x99ffbb:0xffcc88);}
- if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();prepareFollowWorldSample(dev,followPlanCamera);}
+ if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();prepareFollowWorldSample(dev,followPlanCamera);if(!cfg.worldFollowOcclusion&&!world_follow::handled)drawFollowNoDepth(dev,unsigned(desc.Width),unsigned(desc.Height),gameFrame);}
  else if(!cfg.enabled&&!preview&&!followPositionPreview.load()){}
  else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid,pose,float(desc.Width),float(desc.Height));}
  else if(cinematicRoute){
@@ -1095,6 +1111,15 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  }
  else if(followRoute){
   worldDrawn=true;
+  if(!cfg.worldFollowOcclusion){
+   // Explicit no-depth selection is independent of native scene/depth matching.
+   prepareFollowWorld(dev,gameFrame,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
+   const bool submitted=world_follow::handled||drawFollowNoDepth(dev,unsigned(desc.Width),unsigned(desc.Height),gameFrame)==world_follow::Result::Handled;
+   if(!submitted&&cfg.worldFollowFallback){
+    if(display.metadata)drawSongInfo(dev,*state,gameFrame,false,pose,float(desc.Width),float(desc.Height));
+    if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),false,gameFrame,pose,float(desc.Width),float(desc.Height));
+   }
+  }else{
   auto& missingSince=worldFollowMissingSince;auto fallbackTick=uint64_t(now());
   if(world_follow::handled)missingSince=0;else if(!missingSince||fallbackTick<missingSince)missingSince=fallbackTick;
   const bool screenFallback=world_follow::fallback(world_follow::handled,cfg.worldFollowFallback)&&fallbackTick-missingSince>=500&&(display.metadata||display.lyrics);
@@ -1109,6 +1134,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
    if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),false,gameFrame,pose,float(desc.Width),float(desc.Height));
   }else if(!worldPeakEntries.empty()){worldPeakEntries.clear();worldLyricLifecycle.reset();}
   prepareFollowWorld(dev,followPlanCamera,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
+  }
  }
  else if(entityValid){
  auto id=follow::effectiveHandle(*chosenFrame,chosenRequest);auto record=follow::find(*chosenFrame,id);auto raw=follow::anchor(chosen,*followState);if(automaticChosen&&record)raw.z+=autofollow::headLift(*record);auto target=entityTracker.select(raw,gameFrame.epoch,id,now()/1000.,cfg.entitySmooth,cfg.moveMs/1000.f,cfg.moveCurve);target.z+=follow::bobOffset(*followState,now()/1000.);
@@ -1181,7 +1207,8 @@ BOOL WINAPI presentEnter(void*) noexcept {
 void WINAPI presentLeave(void*) noexcept {lifetime::callbacks.fetch_sub(1);}
 HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
  // Demand-gated: F7 stage only observes the scene when world-follow is used.
- const bool worldWanted=cfg.worldFollow||worldFollowPreview.load();
+ const auto worldSettings=std::atomic_load(&settings);
+ const bool worldWanted=worldSettings->worldFollowOcclusion&&(worldSettings->worldFollow||worldFollowPreview.load());
  source_scene::wanted.store(worldWanted,std::memory_order_release);
  source_scene::bindDevice(worldWanted?frame->device:nullptr);
  world_follow::disarm();
@@ -1216,7 +1243,7 @@ HRESULT WINAPI presentDraw(void*,const l4npresent::Draw* draw){
 void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
  preparedPlan.reset();if(outcome==l4npresent::RestoreFailed)++restoreErrors;
  try{
-  if(outcome==l4npresent::Drawn&&followWorld.ready&&!lifetime::closing.load()){
+  if(outcome==l4npresent::Drawn&&followWorld.ready&&cfg.worldFollowOcclusion&&!lifetime::closing.load()){
    if(source_scene::installed.load(std::memory_order_acquire)){
     worldFollowSessionF7=true;
     // F7 is the sole world-lyric stage whenever the verified hook is installed.
