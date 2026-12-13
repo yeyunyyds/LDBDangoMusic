@@ -21,9 +21,19 @@ inline RowTone rowTone(const std::string& label,uintptr_t action,bool interactiv
 }
 struct Document {std::string title;std::vector<Row> rows;size_t pinned=0;std::vector<size_t> sections={};std::string note={};};
 inline std::vector<std::pair<size_t,size_t>> pageRanges(const Document& doc){
- const size_t pin=std::min({doc.pinned,doc.rows.size(),size_t(8)}),capacity=9-pin;std::vector<size_t> cuts{pin};
+ const size_t pin=std::min({doc.pinned,doc.rows.size(),size_t(8)});
+ const size_t pinnedActions=std::count_if(doc.rows.begin(),doc.rows.begin()+pin,[](const Row& row){return row.action!=0;});
+ const size_t capacity=9-pinnedActions;std::vector<size_t> cuts{pin};
  for(auto n:doc.sections)if(n>cuts.back()&&n<doc.rows.size())cuts.push_back(n);cuts.push_back(doc.rows.size());std::vector<std::pair<size_t,size_t>> pages;
- for(size_t i=1;i<cuts.size();++i)for(size_t first=cuts[i-1];first<cuts[i];first+=capacity)pages.push_back({first,std::min(first+capacity,cuts[i])});
+ for(size_t i=1;i<cuts.size();++i){
+  size_t first=cuts[i-1],count=0;
+  for(size_t row=first;row<cuts[i];++row){
+   if(doc.rows[row].action==0)continue;
+   if(count==capacity){pages.push_back({first,row});first=row;count=0;}
+   ++count;
+  }
+  if(first<cuts[i])pages.push_back({first,cuts[i]});
+ }
  if(pages.empty())pages.push_back({pin,pin});return pages;
 }
 // Decode only our own generated KeyValues. No game pointers or callback
@@ -61,7 +71,7 @@ struct MenuStack {
  void clamp(const Document& doc){current().sheet=std::min(current().sheet,pageRanges(doc).size()-1);}
  void next(const Document& doc){clamp(doc);if(current().sheet+1<pageRanges(doc).size())++current().sheet;}
  std::vector<size_t> visible(const Document& doc)const{auto ranges=pageRanges(doc);auto range=ranges[std::min(current().sheet,ranges.size()-1)];std::vector<size_t> indices;for(size_t i=0;i<std::min({doc.pinned,doc.rows.size(),size_t(8)});++i)indices.push_back(i);for(size_t i=range.first;i<range.second;++i)indices.push_back(i);return indices;}
- uintptr_t select(const Document& doc,size_t digit){auto indices=visible(doc);return digit>=1&&digit<=indices.size()?doc.rows[indices[digit-1]].action:0;}
+ uintptr_t select(const Document& doc,size_t digit)const{if(digit<1||digit>PageSize)return 0;for(auto i:visible(doc)){const auto action=doc.rows[i].action;if(action&&--digit==0)return action;}return 0;}
 };
 struct KeyGate {
  static constexpr size_t Count=14;
