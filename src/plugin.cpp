@@ -645,7 +645,8 @@ std::string worldFollowStatus(const Config& c){
   reason=="depth_pair_unavailable"?u8"场景深度配对失败":
   reason=="scene_draw_unavailable"?u8"主场景绘制不可用":
   reason=="state_restore_failed"?u8"渲染状态恢复失败":
-  reason=="camera_unavailable"?u8"世界坐标不可用":\n  reason=="world_projection_unavailable"?u8"世界投影不可用":u8"主场景或深度不可用";
+  reason=="camera_unavailable"?u8"世界坐标不可用":
+  reason=="world_projection_unavailable"?u8"世界投影不可用":u8"主场景或深度不可用";
  if(route=="no_depth_world")return prefix+u8"，当前：无遮挡世界跟随";
  if(route=="screen")return prefix+u8"，已回退至屏幕歌词";
  if(route=="ordinary_world")return prefix+u8"，已回退至普通世界歌词";
