@@ -59,6 +59,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "f7_queue_guard.hpp"
 #include "world_follow_d3d.hpp"
 #include "world_follow_recovery.hpp"
+#include "world_follow_fallback.hpp"
 #include "source_roster.hpp"
 #include "source_walls.hpp"
 #include "source_entities.hpp"
@@ -1158,44 +1159,53 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
   if(worldSample)prepareFollowWorldSample(dev,followPlanCamera);
   else prepareFollowWorld(dev,followPlanCamera,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
   const bool demand=worldSample||display.metadata||(display.lyrics&&at>=0);
+  // Metadata-only playback has no primary world geometry. It must not wait
+  // 500 ms for a depth draw that was never scheduled.
+  const bool primaryDemand=worldSample||(display.lyrics&&at>=0);
   const auto tick=uint64_t(now());
   const bool earlyHandled=world_follow::handled;
   const bool earlySubmitted=earlyHandled&&followWorld.submittedQuads>worldFollowLastSubmitted&&!world_follow::fault.load();
-  if(!earlySubmitted)observeFollowFailure();
-  const bool fallback=followRecovery.observe(tick,cfg.worldFollowOcclusion,demand,followEarlyArmed,earlySubmitted,world_follow::fault.load());
-  if(!demand)publishWorldFollowRoute("idle","no_demand");
-  else if(earlyHandled){
-   publishWorldFollowRoute(cfg.worldFollowOcclusion?"occluded_world":"uncertain",earlySubmitted?"submitted":"submission_uncertain");
-   worldPeakEntries.clear();worldLyricLifecycle.reset();
-  }else if(!fallback){
-   publishWorldFollowRoute("waiting","scene_or_depth_pending");
-  }else{
-   const char* reason=cfg.worldFollowOcclusion?followFailure:"occlusion_disabled";
-   const auto submittedBefore=followWorld.submittedQuads;
-   const bool noDepthHandled=cfg.worldFollowNoDepthFallback&&drawFollowNoDepth(dev,unsigned(desc.Width),unsigned(desc.Height),gameFrame)==world_follow::Result::Handled;
-   if(noDepthHandled){
-    publishWorldFollowRoute(followWorld.submittedQuads>submittedBefore?"no_depth_world":"uncertain",reason);
-    worldPeakEntries.clear();worldLyricLifecycle.reset();
-   }else{
-    if(cfg.worldFollowOcclusion&&!cameraGood&&cfg.worldFollowNoDepthFallback)reason="camera_unavailable";
-    else if(followNoDepthProjectionUnavailable&&cfg.worldFollowNoDepthFallback)reason="world_projection_unavailable";
-    auto classic=[&](bool world){
-     const auto issued=immediateIssued,submitted=immediateSubmitted;
-     if(worldSample)drawPositionPreview(dev,gameFrame,world,pose,float(desc.Width),float(desc.Height));
-     else{
-      if(world)anchors.update(gameFrame,pose,state->key,at);
-      if(display.metadata)drawSongInfo(dev,*state,gameFrame,world,pose,float(desc.Width),float(desc.Height));
-      if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),world,gameFrame,pose,float(desc.Width),float(desc.Height));
-     }
-     return immediateSubmitted>submitted?2:immediateIssued>issued?1:0;
-    };
-    const int screen=cfg.worldFollowFallback?classic(false):0;
-    if(screen)publishWorldFollowRoute(screen==2?"screen":"uncertain",reason);
-    else{
-     const int ordinary=cameraGood?classic(true):0;
-     publishWorldFollowRoute(ordinary==2?"ordinary_world":ordinary==1?"uncertain":"unavailable",reason);
-    }
+  if(primaryDemand&&!earlySubmitted)observeFollowFailure();
+  const bool fallback=followRecovery.observe(tick,cfg.worldFollowOcclusion,primaryDemand,followEarlyArmed,earlySubmitted,world_follow::fault.load());
+  const bool holdForPrimary=cfg.worldFollowOcclusion&&primaryDemand&&followWorld.ready&&!fallback;
+  const char* reason=cfg.worldFollowOcclusion?followFailure:"occlusion_disabled";
+  auto classic=[&](bool world)->compat::Submission{
+   const auto issued=immediateIssued,submitted=immediateSubmitted;
+   if(worldSample)drawPositionPreview(dev,gameFrame,world,pose,float(desc.Width),float(desc.Height));
+   else{
+    if(world)anchors.update(gameFrame,pose,state->key,at);
+    if(display.metadata)drawSongInfo(dev,*state,gameFrame,world,pose,float(desc.Width),float(desc.Height));
+    if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),world,gameFrame,pose,float(desc.Width),float(desc.Height));
    }
+   return immediateSubmitted>submitted?compat::Submission::Submitted:
+          immediateIssued>issued?compat::Submission::Uncertain:compat::Submission::Unavailable;
+  };
+  const auto selected=compat::dispatch(demand,earlyHandled,earlySubmitted,holdForPrimary,
+   cfg.worldFollowNoDepthFallback&&primaryDemand,cfg.worldFollowFallback,cameraGood,
+   [&]{
+    const auto before=followWorld.submittedQuads;
+    const auto &cameraForFallback=f7Plan?followPlanCamera:gameFrame;
+    auto r=drawFollowNoDepth(dev,unsigned(desc.Width),unsigned(desc.Height),cameraForFallback);
+    if(r==world_follow::Result::Handled)return followWorld.submittedQuads>before?
+       compat::Submission::Submitted:compat::Submission::Uncertain;
+    if(!cameraGood&&!f7Plan)reason="camera_unavailable";
+    else if(followNoDepthProjectionUnavailable)reason="world_projection_unavailable";
+    return compat::Submission::Unavailable;
+   },
+   [&]{return classic(false);},
+   [&]{return classic(true);});
+  switch(selected){
+   case compat::Route::Idle:publishWorldFollowRoute("idle","no_demand");break;
+   case compat::Route::Primary:publishWorldFollowRoute("occluded_world","submitted");break;
+   case compat::Route::Waiting:publishWorldFollowRoute("waiting","scene_or_depth_pending");break;
+   case compat::Route::NoDepthWorld:publishWorldFollowRoute("no_depth_world",reason);break;
+   case compat::Route::Screen:publishWorldFollowRoute("screen",reason);break;
+   case compat::Route::OrdinaryWorld:publishWorldFollowRoute("ordinary_world",reason);break;
+   case compat::Route::Uncertain:publishWorldFollowRoute("uncertain","submission_uncertain");break;
+   case compat::Route::Unavailable:publishWorldFollowRoute("unavailable",reason);break;
+  }
+  if(selected==compat::Route::Primary||selected==compat::Route::NoDepthWorld){
+   worldPeakEntries.clear();worldLyricLifecycle.reset();
   }
   worldFollowLastSubmitted=followWorld.submittedQuads;
  }
