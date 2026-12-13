@@ -125,3 +125,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/sou
 
 g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/world_follow_convergence_test.cpp -o build/world_follow_convergence_test
 ./build/world_follow_convergence_test
+
+# Compatibility recovery timing and output ownership policy.
+g++ -std=c++17 -Wall -Wextra -Werror -Wno-misleading-indentation -Isrc tests/world_follow_recovery_test.cpp -o build/world_follow_recovery_test
+./build/world_follow_recovery_test
