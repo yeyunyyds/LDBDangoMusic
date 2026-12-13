@@ -2,8 +2,9 @@ name: WorldFollow compatibility validation
 on:
   push:
     branches: [experimental/v1.2.2-compat]
-  pull_request:
-    branches: [main]
+concurrency:
+  group: compat-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
