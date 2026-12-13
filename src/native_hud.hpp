@@ -108,7 +108,8 @@ public:
  if(page==Page::Settings){auto doc=document(build(stack.current().page));stack.clamp(doc);
  if(edge[12])stack.previous();if(edge[13])stack.next(doc);
  text(doc.title,{1,.84f,.22f,1});if(!doc.note.empty())text(doc.note,{.64f,.66f,.66f,1});ImGui::Separator();auto indices=stack.visible(doc);
- for(size_t n=0;n<indices.size();++n){auto& item=doc.rows[indices[n]];row(unsigned(n+1),item.label,item.action!=0,item.action);if(edge[n+1]&&item.action)action=item.action;}
+ unsigned digit=0;for(auto index:indices){const auto& item=doc.rows[index];if(!item.action){ImGui::SetWindowFontScale(fontPixels/24.f*.80f);ImGui::Indent(16.f);text(item.label,{.64f,.66f,.66f,1});ImGui::Unindent(16.f);ImGui::SetWindowFontScale(fontPixels/24.f);continue;}row(++digit,item.label,true,item.action);}
+ for(size_t key=1;key<=MenuStack::PageSize;++key)if(edge[key]){auto chosen=stack.select(doc,key);if(chosen)action=chosen;}
  size_t count=pageRanges(doc).size();if(count>1)text(u8"[-] 上页    [=] 下页    "+std::to_string(stack.current().sheet+1)+" / "+std::to_string(count),{.58f,.60f,.60f,1});
  openAppearance=action==9000;
  }else if(page==Page::Appearance){text(u8"菜单外观",{1,.84f,.22f,1});ImGui::Separator();appearance(edge);
