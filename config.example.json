@@ -204,6 +204,7 @@
 ,
   "worldFollow": false,
   "worldFollowOcclusion": true,
+  "worldFollowNoDepthFallback": true,
   "worldFollowFallback": true,
   "worldFollowLayout": 1,
   "worldFollowMs": 350,
