@@ -547,7 +547,7 @@ thread_local compat::Recovery followRecovery;
 thread_local bool followEarlyArmed=false;
 thread_local uint64_t followPairBefore=0,followMissBefore=0,followStageBefore=0;
 thread_local const char* followFailure="scene_or_depth_unavailable";
-thread_local bool followNoDepthInvisible=false;
+thread_local bool followNoDepthProjectionUnavailable=false;
 void resetFollowRecovery(){followRecovery.reset();followEarlyArmed=false;followFailure="scene_or_depth_unavailable";}
 void observeFollowFailure(){
  if(!followEarlyArmed)return;
@@ -645,11 +645,11 @@ std::string worldFollowStatus(const Config& c){
   reason=="depth_pair_unavailable"?u8"场景深度配对失败":
   reason=="scene_draw_unavailable"?u8"主场景绘制不可用":
   reason=="state_restore_failed"?u8"渲染状态恢复失败":
-  reason=="camera_unavailable"?u8"世界坐标不可用":u8"主场景或深度不可用";
+  reason=="camera_unavailable"?u8"世界坐标不可用":\n  reason=="world_projection_unavailable"?u8"世界投影不可用":u8"主场景或深度不可用";
  if(route=="no_depth_world")return prefix+u8"，当前：无遮挡世界跟随";
  if(route=="screen")return prefix+u8"，已回退至屏幕歌词";
  if(route=="ordinary_world")return prefix+u8"，已回退至普通世界歌词";
- if(route=="not_visible")return prefix+u8"，歌词在视野外";
+
  if(route=="uncertain")return u8"绘制提交状态未确认，等待下一帧";
  return prefix+u8"，歌词渲染暂不可用";
 }
@@ -761,14 +761,20 @@ world_follow::Result submitFollowGeometry(IDirect3DDevice9* dev,unsigned width,u
  // Successful setup and matrix validation are NOT evidence that a lyric was
  // submitted. On a fully clipped/rejected frame return Unavailable so the
  // caller can apply the user's existing fallback setting.
- if(!world_follow::submittedAny(submitted)){++w.emptyDraws;if(!early&&ok&&!mayHaveIssued){followNoDepthInvisible=true;return Result::Handled;}return !early&&mayHaveIssued?Result::Handled:Result::Unavailable;}
+ if(!world_follow::submittedAny(submitted)){
+  ++w.emptyDraws;
+  // No primitive was submitted: this may be failed projection, not a
+  // successfully hidden lyric. Permit the following screen/world fallback.
+  if(!early&&ok&&!mayHaveIssued)followNoDepthProjectionUnavailable=true;
+  return !early&&mayHaveIssued?Result::Handled:Result::Unavailable;
+ }
  // If an earlier batch succeeded, do not double-submit after a later error.
  return Result::Handled;
 }
 
 world_follow::Result drawFollowNoDepth(IDirect3DDevice9* dev,unsigned width,unsigned height,const GameCameraFrame& frame){
  using Result=world_follow::Result;auto& w=followWorld;const auto tick=uint64_t(now());
- CameraPose pose{};followNoDepthInvisible=false;
+ CameraPose pose{};followNoDepthProjectionUnavailable=false;
  if(!w.ready||w.quads.empty()||w.epoch!=frame.epoch||frame.width!=width||frame.height!=height||!usableCamera(frame,tick,pose))return Result::Unavailable;
  if(w.preview)w.heading.reset();
  if(!w.heading.update(frame,pose,tick,cfg.worldFollowMs))return Result::Unavailable;
@@ -1167,10 +1173,11 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
    const auto submittedBefore=followWorld.submittedQuads;
    const bool noDepthHandled=cfg.worldFollowNoDepthFallback&&drawFollowNoDepth(dev,unsigned(desc.Width),unsigned(desc.Height),gameFrame)==world_follow::Result::Handled;
    if(noDepthHandled){
-    publishWorldFollowRoute(followNoDepthInvisible?"not_visible":followWorld.submittedQuads>submittedBefore?"no_depth_world":"uncertain",reason);
+    publishWorldFollowRoute(followWorld.submittedQuads>submittedBefore?"no_depth_world":"uncertain",reason);
     worldPeakEntries.clear();worldLyricLifecycle.reset();
    }else{
     if(cfg.worldFollowOcclusion&&!cameraGood&&cfg.worldFollowNoDepthFallback)reason="camera_unavailable";
+    else if(followNoDepthProjectionUnavailable&&cfg.worldFollowNoDepthFallback)reason="world_projection_unavailable";
     auto classic=[&](bool world){
      const auto issued=immediateIssued,submitted=immediateSubmitted;
      if(worldSample)drawPositionPreview(dev,gameFrame,world,pose,float(desc.Width),float(desc.Height));
