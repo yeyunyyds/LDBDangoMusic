@@ -74,7 +74,7 @@ struct MenuStack {
  uintptr_t select(const Document& doc,size_t digit)const{if(digit<1||digit>PageSize)return 0;for(auto i:visible(doc)){const auto& row=doc.rows[i];if(row.numbered()&&--digit==0)return row.action;}return 0;}
 };
 struct KeyGate {
- static constexpr size_t Count=14;
+ static constexpr size_t Count=16;
  using Keys=std::array<bool,Count>;
  bool armed=false;Keys held{};
  void reset(){armed=false;held.fill(false);}
