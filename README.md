@@ -1,6 +1,7 @@
 # L4D2DangoMusic
 
 > 当前稳定版：[v1.2.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.1)。本版修复世界跟随歌词在特定视角下意外消失的问题，并改善渲染时序的稳定性；见 [v1.2.1 更新说明](docs/releases/v1.2.1.md) 与 [菜单使用说明](docs/menu-navigation-preview.md)。
+> **v1.2.2 发布候选正在收敛**：新增世界跟随歌词四级兼容回退与菜单编号修复；[候选说明](docs/releases/v1.2.2.md)。候选未在原故障环境完成复验，正式版链接仍为 v1.2.1。
 
 为《求生之路 2》（Left 4 Dead 2）提供音乐歌词显示的 L4N 插件。通过兼容 LX / BLF 的本地音乐 API 获取播放进度和歌词，在游戏中呈现带逐字动画的歌词，并支持世界空间定位、歌名与作者显示以及游戏内调节。
 
