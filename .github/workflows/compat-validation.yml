@@ -18,8 +18,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-i686-posix
       - name: Build plugin
         run: DANGO_CXX=i686-w64-mingw32-g++-posix DANGO_PLUGIN_ONLY=1 bash scripts/build-mingw.sh
+      - name: Stage one-pass test candidate
+        shell: bash
+        run: |
+          mkdir -p build/compat-candidate
+          cp build/L4D2DangoMusic.dll build/compat-candidate/
+          cp docs/v1.2.2-compat-one-pass-validation.md build/compat-candidate/TESTING.md
+          printf 'Repository: %s\nCommit: %s\nStatus: candidate, not game-verified\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" > build/compat-candidate/REVISION.txt
       - uses: actions/upload-artifact@v4
         with:
           name: dango-compat-unverified-dll
-          path: build/L4D2DangoMusic.dll
+          path: build/compat-candidate/
           if-no-files-found: error
