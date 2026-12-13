@@ -58,6 +58,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "source_scene_matrix.hpp"
 #include "f7_queue_guard.hpp"
 #include "world_follow_d3d.hpp"
+#include "world_follow_recovery.hpp"
 #include "source_roster.hpp"
 #include "source_walls.hpp"
 #include "source_entities.hpp"
@@ -541,7 +542,21 @@ void wallGlyphs(IDirect3DDevice9* dev,const wall::Panel& panel,const GameCameraF
 // Prepare local-space quads at Present using the existing glyph atlas/animation.
 // Borrowed textures are used only before the next Present/Reset/cache trim.
 std::atomic<bool> worldFollowPreview{false};
-thread_local uint64_t worldFollowMissingSince=0,worldFollowLastSubmitted=0;
+thread_local uint64_t worldFollowLastSubmitted=0;
+thread_local compat::Recovery followRecovery;
+thread_local bool followEarlyArmed=false;
+thread_local uint64_t followPairBefore=0,followMissBefore=0,followStageBefore=0;
+thread_local const char* followFailure="scene_or_depth_unavailable";
+void resetFollowRecovery(){followRecovery.reset();followEarlyArmed=false;followFailure="scene_or_depth_unavailable";}
+void observeFollowFailure(){
+ if(!followEarlyArmed)return;
+ if(world_follow::fault.load()){followFailure="state_restore_failed";return;}
+ if(source_scene::installed.load()){
+  if(source_scene::surfaceCaptures.load()==followPairBefore&&source_scene::surfaceProbeMisses.load()>followMissBefore)followFailure="depth_pair_unavailable";
+  else if(source_scene::stageConsumerCalls.load()>followStageBefore)followFailure="scene_draw_unavailable";
+  else followFailure="scene_or_depth_unavailable";
+ }else followFailure="compat_scene_unavailable";
+}
 thread_local const char* worldFollowEffective="idle";
 thread_local const char* worldFollowReason="waiting";
 thread_local bool worldFollowFallbackLogged=false,worldFollowLogActive=false,worldFollowCalibrated=false,worldFollowEverCalibrated=false;
@@ -624,7 +639,11 @@ std::string worldFollowStatus(const Config& c){
  const std::string_view route=worldFollowEffective,reason=worldFollowReason;
  if(route=="idle"||route=="waiting")return u8"等待场景数据";
  if(route=="occluded_world")return reason=="submitted"?u8"真实遮挡：已提交绘制":u8"主场景提交状态未确认";
- std::string prefix=!c.worldFollowOcclusion?u8"真实遮挡已关闭":u8"主场景或深度不可用";
+ std::string prefix=!c.worldFollowOcclusion?u8"真实遮挡已关闭":
+  reason=="depth_pair_unavailable"?u8"场景深度配对失败":
+  reason=="scene_draw_unavailable"?u8"主场景绘制不可用":
+  reason=="state_restore_failed"?u8"渲染状态恢复失败":
+  reason=="camera_unavailable"?u8"世界坐标不可用":u8"主场景或深度不可用";
  if(route=="no_depth_world")return prefix+u8"，当前：无遮挡世界跟随";
  if(route=="screen")return prefix+u8"，已回退至屏幕歌词";
  if(route=="ordinary_world")return prefix+u8"，已回退至普通世界歌词";
@@ -632,7 +651,7 @@ std::string worldFollowStatus(const Config& c){
  return prefix+u8"，歌词渲染暂不可用";
 }
 void worldFollowLogStop() noexcept {if(worldFollowLogActive){worldFollowSummary(plugin_log::Info,"inactive");worldFollowLogActive=false;}worldFollowSessionF7=false;worldFollowCalibrated=worldFollowEverCalibrated=false;}
-void worldFollowReset(){worldFollowLogStop();world_follow::release();followWorld.releaseStorage();std::vector<Vertex>().swap(followWorldVertices);worldFollowMissingSince=0;worldFollowFallbackLogged=false;worldFollowEffective="idle";worldFollowReason="waiting";worldFollowLastSubmitted=followWorld.submittedQuads;}
+void worldFollowReset(){worldFollowLogStop();world_follow::release();followWorld.releaseStorage();std::vector<Vertex>().swap(followWorldVertices);resetFollowRecovery();worldFollowFallbackLogged=false;worldFollowEffective="idle";worldFollowReason="waiting";worldFollowLastSubmitted=followWorld.submittedQuads;}
 void prepareFollowWorldSample(IDirect3DDevice9* dev,const GameCameraFrame& camera){
  auto& w=followWorld;w.clearPlan();if(!camera.active)return;
  if(w.epoch!=camera.epoch){w.reset();w.epoch=camera.epoch;}
@@ -833,7 +852,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
 // The real Source frame and depth buffer are checked before this entry.
 bool drawF7Stage(IDirect3DDevice9* dev,const GameCameraFrame& frame) noexcept {
  try{
-  if(!dev||!followWorld.ready||followWorld.quads.empty()||f7DrawFrame||
+  if(!followEarlyArmed||!dev||!followWorld.ready||followWorld.quads.empty()||f7DrawFrame||
      world_follow::fault.load(std::memory_order_acquire)||
      source_camera::renderScope!=1)return false;
   const auto settingsNow=std::atomic_load(&settings);
@@ -1059,7 +1078,7 @@ bool prepareRender(IDirect3DDevice9* dev,const PresentInfo* present,RenderPlan& 
  auto& preview=plan.preview;preview=positionPreview.load()||wallPositionPreview.load();bool escapeDown=(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0;if(preview&&!nativeHud.isOpen()&&escapeDown&&!escapeHeld){positionPreview=false;wallPositionPreview=false;preview=false;}escapeHeld=escapeDown;
  if(displayResetRequested.exchange(false)){cinematicRender.reset();worldPeakEntries.clear();entityPeakEntries.clear();worldLyricLifecycle.reset();entityLyricLifecycle.reset();wallTextState.reset();anchors.reset();entityTracker.reset();playbackCursor={};playbackDisplay={};peakIndex=-1;visibleLyricIndex=-1;++layoutGeneration;}
  auto currentSettings=std::atomic_load(&settings);
- if(renderedSettings!=currentSettings){if(!renderedSettings||cfg.worldFollow!=currentSettings->worldFollow||cfg.worldFollowOcclusion!=currentSettings->worldFollowOcclusion||cfg.worldFollowNoDepthFallback!=currentSettings->worldFollowNoDepthFallback||cfg.worldFollowFallback!=currentSettings->worldFollowFallback)worldFollowMissingSince=0;const bool rasterChanged=!renderedSettings||cfg.size!=currentSettings->size||cfg.glow!=currentSettings->glow||(cfg.glow&&cfg.glowRadius!=currentSettings->glowRadius);cfg=*currentSettings;if(rasterChanged)clear();++layoutGeneration;renderedSettings=currentSettings;}
+ if(renderedSettings!=currentSettings){if(!renderedSettings||cfg.worldFollow!=currentSettings->worldFollow||cfg.worldFollowOcclusion!=currentSettings->worldFollowOcclusion||cfg.worldFollowNoDepthFallback!=currentSettings->worldFollowNoDepthFallback||cfg.worldFollowFallback!=currentSettings->worldFollowFallback)resetFollowRecovery();const bool rasterChanged=!renderedSettings||cfg.size!=currentSettings->size||cfg.glow!=currentSettings->glow||(cfg.glow&&cfg.glowRadius!=currentSettings->glowRadius);cfg=*currentSettings;if(rasterChanged)clear();++layoutGeneration;renderedSettings=currentSettings;}
  auto& wallMode=plan.wallMode;wallMode=source_walls::enabled.load();
  auto& notice=plan.notice;notice=std::atomic_load(&menuNotice);
  auto& showNotice=plan.showNotice;const auto tick=uint64_t(now());showNotice=!notice->text.empty()&&tick>=notice->tick&&tick-notice->tick<2000;
@@ -1119,57 +1138,60 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
   source_scene::planningFrame(f7PlanCamera,source_camera::epoch,
                                unsigned(desc.Width),unsigned(desc.Height),uint64_t(now()));
  const GameCameraFrame& followPlanCamera=f7Plan?f7PlanCamera:gameFrame;
- if(!followRoute){followWorld.releaseStorage();if(followWorldVertices.capacity())std::vector<Vertex>().swap(followWorldVertices);worldFollowMissingSince=0;worldFollowFallbackLogged=false;worldFollowLastSubmitted=followWorld.submittedQuads;publishWorldFollowRoute("idle","waiting");}int route=followRoute?4:cinematicRoute?3:entityValid?2:wallMode?1:0;static int previousRoute=0;bool worldDrawn=false;
+ if(!followRoute){followWorld.releaseStorage();if(followWorldVertices.capacity())std::vector<Vertex>().swap(followWorldVertices);resetFollowRecovery();worldFollowFallbackLogged=false;worldFollowLastSubmitted=followWorld.submittedQuads;publishWorldFollowRoute("idle","waiting");}int route=followRoute?4:cinematicRoute?3:entityValid?2:wallMode?1:0;static int previousRoute=0;bool worldDrawn=false;
  if((route==3)!=(previousRoute==3)){cinematicRender.reset();worldPeakEntries.clear();worldLyricLifecycle.reset();entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();wallTextState.reset();anchors.reset();++layoutGeneration;}
  if(route!=previousRoute&&(route==4||previousRoute==4)){worldPeakEntries.clear();worldLyricLifecycle.reset();}
  if(!preview&&route!=previousRoute){note(std::string("Lyric route: ")+(route==3?"cinematic":route==4?"world-follow":route==2?"entity":route==1?"wall":"world"));if(previousRoute==0)worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);if(route!=2){entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();}previousRoute=route;}
  if(cfg.enabled&&cfg.worldLyrics&&build::diagnostics&&cfg.debugOverlay&&!preview&&!wallMode){auto status=image(dev,cameraValid?std::string("GAME CAMERA: ACTIVE"):std::string("GAME CAMERA: ")+source_camera::status()+" - screen fallback");draw(dev,status,16,cfg.demo?64.f:16.f,std::min(.65f,desc.Width*.9f/std::max(status.width,1)),.8f,cameraValid?0x99ffbb:0xffcc88);}
- if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();prepareFollowWorldSample(dev,followPlanCamera);if(!world_follow::handled){const auto tick=uint64_t(now());if(!worldFollowMissingSince||tick<worldFollowMissingSince)worldFollowMissingSince=tick;if(!cfg.worldFollowOcclusion||tick-worldFollowMissingSince>=500){const bool done=cfg.worldFollowNoDepthFallback&&drawFollowNoDepth(dev,unsigned(desc.Width),unsigned(desc.Height),gameFrame)==world_follow::Result::Handled;if(!done){if(cfg.worldFollowFallback)drawPositionPreview(dev,gameFrame,false,pose,float(desc.Width),float(desc.Height));else if(cameraGood)drawPositionPreview(dev,gameFrame,true,pose,float(desc.Width),float(desc.Height));}}}else worldFollowMissingSince=0;worldFollowLastSubmitted=followWorld.submittedQuads;}
- else if(!cfg.enabled&&!preview&&!followPositionPreview.load()){}
- else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid,pose,float(desc.Width),float(desc.Height));}
- else if(cinematicRoute){
-  drawCinematicLyrics(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height),*state,display,at);
- }
- else if(followRoute){
+ if(followRoute){
   worldDrawn=true;
-  prepareFollowWorld(dev,followPlanCamera,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
-  if(!display.metadata&&!display.lyrics){
-   worldFollowMissingSince=0;publishWorldFollowRoute("idle","no_demand");
-  }else if(world_follow::handled){
-   worldFollowMissingSince=0;
-   publishWorldFollowRoute(cfg.worldFollowOcclusion?"occluded_world":"uncertain",
-    followWorld.submittedQuads>worldFollowLastSubmitted&&!world_follow::fault.load()?"submitted":"submission_uncertain");
+  if(worldSample)prepareFollowWorldSample(dev,followPlanCamera);
+  else prepareFollowWorld(dev,followPlanCamera,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
+  const bool demand=worldSample||display.metadata||(display.lyrics&&at>=0);
+  const auto tick=uint64_t(now());
+  const bool earlyHandled=world_follow::handled;
+  const bool earlySubmitted=earlyHandled&&followWorld.submittedQuads>worldFollowLastSubmitted&&!world_follow::fault.load();
+  if(!earlySubmitted)observeFollowFailure();
+  const bool fallback=followRecovery.observe(tick,cfg.worldFollowOcclusion,demand,followEarlyArmed,earlySubmitted,world_follow::fault.load());
+  if(!demand)publishWorldFollowRoute("idle","no_demand");
+  else if(earlyHandled){
+   publishWorldFollowRoute(cfg.worldFollowOcclusion?"occluded_world":"uncertain",earlySubmitted?"submitted":"submission_uncertain");
    worldPeakEntries.clear();worldLyricLifecycle.reset();
+  }else if(!fallback){
+   publishWorldFollowRoute("waiting","scene_or_depth_pending");
   }else{
-   const auto tick=uint64_t(now());
-   if(!worldFollowMissingSince||tick<worldFollowMissingSince)worldFollowMissingSince=tick;
-   if(cfg.worldFollowOcclusion&&tick-worldFollowMissingSince<500){
-    publishWorldFollowRoute("waiting","scene_or_depth_pending");
+   const char* reason=cfg.worldFollowOcclusion?followFailure:"occlusion_disabled";
+   const auto submittedBefore=followWorld.submittedQuads;
+   const bool noDepthHandled=cfg.worldFollowNoDepthFallback&&drawFollowNoDepth(dev,unsigned(desc.Width),unsigned(desc.Height),gameFrame)==world_follow::Result::Handled;
+   if(noDepthHandled){
+    publishWorldFollowRoute(followWorld.submittedQuads>submittedBefore?"no_depth_world":"uncertain",reason);
+    worldPeakEntries.clear();worldLyricLifecycle.reset();
    }else{
-    const char* reason=cfg.worldFollowOcclusion?"scene_or_depth_unavailable":"occlusion_disabled";
-    const auto submittedBefore=followWorld.submittedQuads;
-    const bool noDepthHandled=cfg.worldFollowNoDepthFallback&&drawFollowNoDepth(dev,unsigned(desc.Width),unsigned(desc.Height),gameFrame)==world_follow::Result::Handled;
-    if(noDepthHandled){
-     publishWorldFollowRoute(followWorld.submittedQuads>submittedBefore?"no_depth_world":"uncertain",reason);
-     worldPeakEntries.clear();worldLyricLifecycle.reset();
-    }else{
-     auto classic=[&](bool world){
-      const auto issued=immediateIssued,submitted=immediateSubmitted;
+    if(cfg.worldFollowOcclusion&&!cameraGood&&cfg.worldFollowNoDepthFallback)reason="camera_unavailable";
+    auto classic=[&](bool world){
+     const auto issued=immediateIssued,submitted=immediateSubmitted;
+     if(worldSample)drawPositionPreview(dev,gameFrame,world,pose,float(desc.Width),float(desc.Height));
+     else{
       if(world)anchors.update(gameFrame,pose,state->key,at);
       if(display.metadata)drawSongInfo(dev,*state,gameFrame,world,pose,float(desc.Width),float(desc.Height));
       if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),world,gameFrame,pose,float(desc.Width),float(desc.Height));
-      return immediateSubmitted>submitted?2:immediateIssued>issued?1:0;
-     };
-     const int screen=cfg.worldFollowFallback?classic(false):0;
-     if(screen)publishWorldFollowRoute(screen==2?"screen":"uncertain",reason);
-     else{
-      const int ordinary=cameraGood?classic(true):0;
-      publishWorldFollowRoute(ordinary==2?"ordinary_world":ordinary==1?"uncertain":"unavailable",reason);
      }
+     return immediateSubmitted>submitted?2:immediateIssued>issued?1:0;
+    };
+    const int screen=cfg.worldFollowFallback?classic(false):0;
+    if(screen)publishWorldFollowRoute(screen==2?"screen":"uncertain",reason);
+    else{
+     const int ordinary=cameraGood?classic(true):0;
+     publishWorldFollowRoute(ordinary==2?"ordinary_world":ordinary==1?"uncertain":"unavailable",reason);
     }
    }
   }
   worldFollowLastSubmitted=followWorld.submittedQuads;
+ }
+ else if(!cfg.enabled&&!preview&&!followPositionPreview.load()){}
+ else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid,pose,float(desc.Width),float(desc.Height));}
+ else if(cinematicRoute){
+  drawCinematicLyrics(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height),*state,display,at);
  }
  else if(entityValid){
  auto id=follow::effectiveHandle(*chosenFrame,chosenRequest);auto record=follow::find(*chosenFrame,id);auto raw=follow::anchor(chosen,*followState);if(automaticChosen&&record)raw.z+=autofollow::headLift(*record);auto target=entityTracker.select(raw,gameFrame.epoch,id,now()/1000.,cfg.entitySmooth,cfg.moveMs/1000.f,cfg.moveCurve);target.z+=follow::bobOffset(*followState,now()/1000.);
@@ -1278,7 +1300,9 @@ HRESULT WINAPI presentDraw(void*,const l4npresent::Draw* draw){
 void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
  preparedPlan.reset();if(outcome==l4npresent::RestoreFailed)++restoreErrors;
  try{
-  if(outcome==l4npresent::Drawn&&followWorld.ready&&cfg.worldFollowOcclusion&&!lifetime::closing.load()){
+  followEarlyArmed=outcome==l4npresent::Drawn&&followWorld.ready&&!followWorld.quads.empty()&&!lifetime::closing.load()&&followRecovery.arm(uint64_t(now()),cfg.worldFollowOcclusion,true,world_follow::fault.load());
+  followPairBefore=source_scene::surfaceCaptures.load();followMissBefore=source_scene::surfaceProbeMisses.load();followStageBefore=source_scene::stageConsumerCalls.load();
+  if(followEarlyArmed){
    if(source_scene::installed.load(std::memory_order_acquire)){
     worldFollowSessionF7=true;
     // F7 is the sole world-lyric stage whenever the verified hook is installed.
@@ -1296,7 +1320,7 @@ void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
     world_follow::release();worldFollowLogStop();
    }
   }else{world_follow::release();worldFollowLogStop();}
- }catch(...){world_follow::release();worldFollowLogStop();}worldFrameDevice=nullptr;
+ }catch(...){followEarlyArmed=false;world_follow::release();worldFollowLogStop();}worldFrameDevice=nullptr;
 }
 HRESULT WINAPI presentCreated(void*,IDirect3DDevice9* d){cfg=*std::atomic_load(&settings);created(d);renderIdle=false;return S_OK;}
 HRESULT WINAPI presentBeforeReset(void*,IDirect3DDevice9* d,const D3DPRESENT_PARAMETERS* p,BOOL ex){source_scene::wanted=false;source_scene::bindDevice(nullptr);beforeReset(d,p,ex);return S_OK;}
