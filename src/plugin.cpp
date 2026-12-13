@@ -1163,7 +1163,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
   // 500 ms for a depth draw that was never scheduled.
   const bool primaryDemand=worldSample||(display.lyrics&&at>=0);
   const auto tick=uint64_t(now());
-  const bool earlyHandled=world_follow::handled;
+  const bool earlyHandled=cfg.worldFollowOcclusion&&primaryDemand&&world_follow::handled;
   const bool earlySubmitted=earlyHandled&&followWorld.submittedQuads>worldFollowLastSubmitted&&!world_follow::fault.load();
   if(primaryDemand&&!earlySubmitted)observeFollowFailure();
   const bool fallback=followRecovery.observe(tick,cfg.worldFollowOcclusion,primaryDemand,followEarlyArmed,earlySubmitted,world_follow::fault.load());
