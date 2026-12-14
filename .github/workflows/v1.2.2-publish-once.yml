@@ -1,0 +1,59 @@
+name: Authorized v1.2.2 tag and publication dispatch (one-shot)
+# Explicitly authorized by repository owner for this release. No schedule.
+# This workflow only exists on the isolated release/v1.2.2-publish-once branch.
+on:
+  push:
+    branches: [release/v1.2.2-publish-once]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  publish-dispatch:
+    if: github.repository == 'yeyunyyds/LDBDangoMusic' && github.ref == 'refs/heads/release/v1.2.2-publish-once'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Authorize exact source, create tag and dispatch guarded release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_SOURCE: 061713135a2da523629c13b1d4bbe36248960fa8
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/release/v1.2.2-publish-once"
+          test "$GITHUB_REPOSITORY" = "yeyunyyds/LDBDangoMusic"
+          actual="$(git rev-parse HEAD)"
+          remote="$(git ls-remote origin refs/heads/main | awk '{print $1}')"
+          if [[ "$actual" != "$EXPECTED_SOURCE" || "$remote" != "$EXPECTED_SOURCE" ]]; then
+            echo "::error::Main moved or source mismatch: checkout=$actual remote=$remote expected=$EXPECTED_SOURCE"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import runpy
+          version=runpy.run_path("scripts/package.py")["VERSION"]
+          if version!="1.2.2": raise SystemExit("Wrong version in final main source")
+          readme=open("README.md",encoding="utf-8").read()
+          assert "> 当前稳定版：[v1.2.2]" in readme
+          PY
+          if gh release view v1.2.2 >/dev/null 2>&1; then
+            echo "::error::Release already exists. Refusing repeated publication."
+            exit 1
+          fi
+          existing="$(git ls-remote origin refs/tags/v1.2.2 | awk '{print $1}')"
+          if [[ -n "$existing" && "$existing" != "$EXPECTED_SOURCE" ]]; then
+            echo "::error::v1.2.2 tag points to $existing, not authorized $EXPECTED_SOURCE"
+            exit 1
+          fi
+          if [[ -z "$existing" ]]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref=refs/tags/v1.2.2 \
+              -f sha="$EXPECTED_SOURCE" >/dev/null
+            echo "Created v1.2.2 tag at $EXPECTED_SOURCE"
+          else
+            echo "v1.2.2 tag already matches authorized source"
+          fi
+          gh workflow run release.yml --ref main -f tag=v1.2.2 -f confirmation=PUBLISH
+          echo "Dispatched guarded release.yml for v1.2.2"
