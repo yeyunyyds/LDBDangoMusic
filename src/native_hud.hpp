@@ -32,7 +32,7 @@ class NativeHud {
  ImVec4 background{.015f,.018f,.020f,1};
  struct ContextScope {ImGuiContext* previous;explicit ContextScope(ImGuiContext* c):previous(ImGui::GetCurrentContext()){ImGui::SetCurrentContext(c);}~ContextScope(){ImGui::SetCurrentContext(previous);}};
  static constexpr UINT_PTR SubclassId=0x44414e47;
- static bool required(WPARAM key){return (key>='0'&&key<='9')||(key>=VK_NUMPAD0&&key<=VK_NUMPAD9)||key==VK_ESCAPE||key==VK_OEM_2||key==VK_DIVIDE||key==VK_OEM_MINUS||key==VK_OEM_PLUS||key==VK_SUBTRACT||key==VK_ADD;}
+ static bool required(WPARAM key){return (key>='0'&&key<='9')||(key>=VK_NUMPAD0&&key<=VK_NUMPAD9)||key==VK_ESCAPE||key==VK_OEM_2||key==VK_DIVIDE||key==VK_OEM_MINUS||key==VK_OEM_PLUS||key==VK_SUBTRACT||key==VK_ADD||key==VK_PRIOR||key==VK_NEXT;}
  static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR ref){
  lifetime::Guard guard;if(!guard)return DefSubclassProc(h,m,w,l);
  auto self=reinterpret_cast<NativeHud*>(ref);
@@ -51,11 +51,11 @@ class NativeHud {
  auto foreground=GetForegroundWindow();if(localWindow(foreground))return foreground;
  WindowSearch search;EnumWindows(searchWindow,reinterpret_cast<LPARAM>(&search));return search.window;
  }
- KeyGate::Keys keys(){KeyGate::Keys k{};for(int i=0;i<10;++i)k[i]=down('0'+i)||down(VK_NUMPAD0+i);k[10]=down(VK_ESCAPE);k[11]=down(VK_OEM_2)||down(VK_DIVIDE);k[12]=down(VK_OEM_MINUS)||down(VK_SUBTRACT);k[13]=down(VK_OEM_PLUS)||down(VK_ADD);return k;}
+ KeyGate::Keys keys(){KeyGate::Keys k{};for(int i=0;i<10;++i)k[i]=down('0'+i)||down(VK_NUMPAD0+i);k[10]=down(VK_ESCAPE);k[11]=down(VK_OEM_2)||down(VK_DIVIDE);k[12]=down(VK_OEM_MINUS)||down(VK_SUBTRACT);k[13]=down(VK_OEM_PLUS)||down(VK_ADD);k[14]=down(VK_PRIOR);k[15]=down(VK_NEXT);return k;}
  void close(){opened=false;gate.reset();if(closed)closed();}
  void applyPreset(){if(preset==0){background={.015f,.018f,.020f,1};opacity=.48f;}if(preset==1){background={.10f,.105f,.11f,1};opacity=.42f;}if(preset==2){background={.055f,.065f,.075f,1};opacity=.66f;}if(preset==3){background={.01f,.012f,.014f,1};opacity=.28f;}}
  static void text(const std::string& s,ImVec4 color={.94f,.94f,.91f,1}){ImGui::PushStyleColor(ImGuiCol_Text,color);ImGui::TextWrapped("%s",s.c_str());ImGui::PopStyleColor();}
- static void row(unsigned n,const std::string& s,bool enabled=true,uintptr_t action=0){auto tone=rowTone(s,action,enabled);ImVec4 color(1,1,1,1);if(tone==RowTone::Enabled)color={.38f,.95f,.48f,1};else if(tone==RowTone::Disabled)color={1,.38f,.36f,1};else if(tone==RowTone::Partial)color={1,.78f,.25f,1};else if(tone==RowTone::Muted)color={.58f,.60f,.60f,1};text((enabled?"["+std::to_string(n)+"]  ":"     ")+s,color);ImGui::Dummy({1,3});}
+ static void row(unsigned n,const std::string& s,bool enabled=true,uintptr_t action=0){auto tone=rowTone(s,action,enabled);ImVec4 color(1,1,1,1);if(tone==RowTone::Enabled)color={.38f,.95f,.48f,1};else if(tone==RowTone::Disabled)color={1,.38f,.36f,1};else if(tone==RowTone::Partial)color={1,.78f,.25f,1};else if(tone==RowTone::Muted)color={.58f,.60f,.60f,1};text((n?"["+std::to_string(n)+"]  ":"     ")+s,enabled?color:ImVec4(.58f,.60f,.60f,1));ImGui::Dummy({1,3});}
  void font(){auto& io=ImGui::GetIO();menuFontRanges(*io.Fonts,fontRanges);char windows[MAX_PATH]{};if(GetWindowsDirectoryA(windows,MAX_PATH))for(auto name:{"msyh.ttc","msyhbd.ttc","simhei.ttf"}){
  auto path=std::string(windows)+"\\Fonts\\"+name;if(GetFileAttributesA(path.c_str())!=INVALID_FILE_ATTRIBUTES&&io.Fonts->AddFontFromFileTTF(path.c_str(),24,nullptr,fontRanges.Data))return;}
  io.Fonts->AddFontDefault();if(log)log("Native HUD Chinese font unavailable; using fallback");}
@@ -103,17 +103,24 @@ public:
  ImGui_ImplDX9_NewFrame();ImGui::NewFrame();float panelWidth=std::min(680.f,std::max(180.f,width-16));x=std::clamp(x,0.f,std::max(0.f,width-120));y=std::clamp(y,0.f,std::max(0.f,height-50));
  ImGui::SetNextWindowPos({x,centerY?height*.5f:y},ImGuiCond_Always,{0,centerY?.5f:0.f});ImGui::SetNextWindowSizeConstraints({panelWidth,0},{panelWidth,std::max(50.f,centerY?height-16:height-y-8)});ImGui::SetNextWindowBgAlpha(opacity);ImGui::PushStyleColor(ImGuiCol_WindowBg,background);
  uintptr_t action=0;bool openAppearance=false;
- if(ImGui::Begin("L4D2DangoMusic Native HUD",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_AlwaysAutoResize)){
+ if(ImGui::Begin("L4D2DangoMusic Native HUD",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize)){
  ImGui::SetWindowFontScale(fontPixels/24.f);
  if(page==Page::Settings){auto doc=document(build(stack.current().page));stack.clamp(doc);
  if(edge[12])stack.previous();if(edge[13])stack.next(doc);
  text(doc.title,{1,.84f,.22f,1});if(!doc.note.empty())text(doc.note,{.64f,.66f,.66f,1});ImGui::Separator();auto indices=stack.visible(doc);
- for(size_t n=0;n<indices.size();++n){auto& item=doc.rows[indices[n]];row(unsigned(n+1),item.label,item.action!=0,item.action);if(edge[n+1]&&item.action)action=item.action;}
+ unsigned digit=0;for(auto index:indices){const auto& item=doc.rows[index];if(!item.numbered()){ImGui::SetWindowFontScale(fontPixels/24.f*.80f);ImGui::Indent(16.f);text(item.label,{.64f,.66f,.66f,1});ImGui::Unindent(16.f);ImGui::SetWindowFontScale(fontPixels/24.f);continue;}row(++digit,item.label,item.action!=0,item.action);}
+ for(size_t key=1;key<=MenuStack::PageSize;++key)if(edge[key]){auto chosen=stack.select(doc,key);if(chosen)action=chosen;}
  size_t count=pageRanges(doc).size();if(count>1)text(u8"[-] 上页    [=] 下页    "+std::to_string(stack.current().sheet+1)+" / "+std::to_string(count),{.58f,.60f,.60f,1});
  openAppearance=action==9000;
  }else if(page==Page::Appearance){text(u8"菜单外观",{1,.84f,.22f,1});ImGui::Separator();appearance(edge);
  }else{text(u8"调整菜单位置",{1,.84f,.22f,1});ImGui::Separator();if(edge[12]&&step>1)--step;if(edge[13]&&step<64)++step;if(edge[1]){x=8;y=14;centerY=true;}move(focused);text(u8"位置："+std::to_string(int(x))+", "+std::to_string(int(centerY?ImGui::GetWindowPos().y:y)));text(u8"方向键移动菜单；[- / =] 步宽："+std::to_string(step)+" px",{1,.84f,.22f,1});row(1,u8"重置到默认位置");}
  if(notice){auto message=notice();if(!message.empty()){ImGui::Separator();text(message,{1,.84f,.22f,1});}}
+ if(ImGui::GetScrollMaxY()>0){
+  text("PgUp / PgDn: scroll",{.58f,.60f,.60f,1});
+  const float travel=std::max(80.f,height*.25f);
+  if(edge[14])ImGui::SetScrollY(std::max(0.f,ImGui::GetScrollY()-travel));
+  if(edge[15])ImGui::SetScrollY(std::min(ImGui::GetScrollMaxY(),ImGui::GetScrollY()+travel));
+ }
  ImGui::Separator();text(stack.frames.size()==1&&page==Page::Settings?u8"[0] 关闭    [/ / Esc] 关闭":u8"[0] 返回    [/ / Esc] 关闭",{1,.84f,.22f,1});
  }ImGui::End();ImGui::PopStyleColor();ImGui::Render();auto data=ImGui::GetDrawData();ImGui_ImplDX9_RenderDrawData(data);if(!submitted&&data&&data->TotalVtxCount){submitted=true;if(log)log("Native HUD first frame submitted vertices="+std::to_string(data->TotalVtxCount));}
  if(appearanceWrite&&originalAppearance!=appearanceValue())appearanceWrite(appearanceValue());

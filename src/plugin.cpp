@@ -33,6 +33,7 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "presentation.hpp"
 #include "peak_style.hpp"
 #include "glyph_atlas.hpp"
+#include "font_catalog_win.hpp"
 #include "visual_effects.hpp"
 #include "visual_presets.hpp"
 #include "lyrics_settings.hpp"
@@ -58,6 +59,8 @@ extern "C" __declspec(dllexport) const char DangoBuildFlavor[]="DANGO_PRODUCTION
 #include "source_scene_matrix.hpp"
 #include "f7_queue_guard.hpp"
 #include "world_follow_d3d.hpp"
+#include "world_follow_recovery.hpp"
+#include "world_follow_fallback.hpp"
 #include "source_roster.hpp"
 #include "source_walls.hpp"
 #include "source_entities.hpp"
@@ -128,6 +131,7 @@ cinematic::Composition cinematicPanels;
 cinematic::GroundTrack cinematicGround;std::string cinematicGroundKey;uint64_t cinematicGroundGeneration=0;uint32_t cinematicGroundEpoch=0;
 struct CinematicLyricShot {cinematic::Composition panels;cinematic::Actor actor;cinematic::Style style=cinematic::Style::Orbit;std::string key;uint64_t generation=0,visibilityTick=0;int index=0;bool firstVisible=false,secondVisible=false,dynamic=false;std::vector<cinematic::GroundAnchor> ground;};
 std::shared_ptr<const CinematicLyricShot> cinematicLyricShot=std::make_shared<CinematicLyricShot>();
+std::atomic<bool> fontPreview{false},fontReloadRequested{false};
 std::atomic<bool> positionPreview{false},wallPositionPreview{false},positionPreviewMotion{false};bool lastPositionPreview=false,lastWallMode=false,escapeHeld=false;uint64_t layoutGeneration=0;
 PlaybackDisplay playbackDisplay;
 PlaybackCursor playbackCursor;LyricLifecycle worldLyricLifecycle,entityLyricLifecycle;std::atomic<int> visibleLyricIndex{-1};std::atomic<uint64_t> presentationCount{0},restoreErrors{0};
@@ -173,7 +177,7 @@ bool checked(HRESULT hr,unsigned stage,const char* operation){if(SUCCEEDED(hr))r
 void publish(State s){auto old=std::atomic_load(&snapshot);if(old->connected!=s.connected||old->playing!=s.playing||old->generation!=s.generation||old->message!=s.message)note("Player state connected="+std::to_string(s.connected)+" playing="+std::to_string(s.playing)+" generation="+std::to_string(s.generation)+" position_ms="+std::to_string(s.position)+" timeline_lines="+std::to_string(s.timeline.size())+" message="+s.message);std::atomic_store(&snapshot,std::make_shared<const State>(std::move(s)));}
 struct Internet {HINTERNET h; explicit Internet(HINTERNET v):h(v){if(!h)throw std::runtime_error("WinHTTP handle failed");}~Internet(){WinHttpCloseHandle(h);}Internet(const Internet&)=delete;};
 std::string httpGetRaw(const wchar_t* path,size_t limit,unsigned port=0,const wchar_t* headers=nullptr){
- Internet session(WinHttpOpen(L"L4D2DangoMusic/1.2.1",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
+ Internet session(WinHttpOpen(L"L4D2DangoMusic/1.2.2",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
  WinHttpSetTimeouts(session.h,500,500,500,500);
  Internet connection(WinHttpConnect(session.h,L"127.0.0.1",static_cast<INTERNET_PORT>(port?port:cfg.port),0));
  Internet request(WinHttpOpenRequest(connection.h,L"GET",path,nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,0));
@@ -255,23 +259,69 @@ struct AtlasPage {IDirect3DTexture9* texture=nullptr;glyphatlas::Shelf shelf;};
 std::vector<AtlasPage> atlasPages;
 bool atlasUnavailable=false;
 HDC glyphDC=nullptr;HFONT glyphFont=nullptr;HGDIOBJ glyphPreviousFont=nullptr;
+std::wstring privateGlyphFontPath;
+struct FontResolution {LyricFont requested;std::string actual;bool fallback=false;};
+std::shared_ptr<const FontResolution> fontResolution=std::make_shared<const FontResolution>();
+void reportFont(const LyricFont& requested,const std::string& actual,bool fallback){auto old=std::atomic_load(&fontResolution);if(old->requested==requested&&old->actual==actual&&old->fallback==fallback)return;std::atomic_store(&fontResolution,std::make_shared<const FontResolution>(FontResolution{requested,actual,fallback}));note("Lyric font requested="+requested.face+" actual="+actual+" fallback="+std::to_string(fallback));}
+HFONT fallbackGlyphFont=nullptr;
+int glyphLineHeight=0;
+void releasePrivateGlyphFont(){if(!privateGlyphFontPath.empty()){RemoveFontResourceExW(privateGlyphFontPath.c_str(),FR_PRIVATE|FR_NOT_ENUM,nullptr);privateGlyphFontPath.clear();}}
 void clearAtlas(){
  for(auto& page:atlasPages)if(page.texture)page.texture->Release();
  atlasPages.clear();atlasUnavailable=false;
+}
+void clearGlyphFont(){
  if(glyphDC&&glyphPreviousFont)SelectObject(glyphDC,glyphPreviousFont);
  if(glyphFont)DeleteObject(glyphFont);
+ if(fallbackGlyphFont)DeleteObject(fallbackGlyphFont);
+ fallbackGlyphFont=nullptr;glyphLineHeight=0;
  if(glyphDC)DeleteDC(glyphDC);
  glyphDC=nullptr;glyphFont=nullptr;glyphPreviousFont=nullptr;
+ releasePrivateGlyphFont();
 }
 bool prepareGlyphDC(){
  if(glyphDC&&glyphFont)return true;
  glyphDC=CreateCompatibleDC(nullptr);if(!glyphDC)return false;
- glyphFont=CreateFontW(-cfg.size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei");
- if(!glyphFont){DeleteDC(glyphDC);glyphDC=nullptr;return false;}
- glyphPreviousFont=SelectObject(glyphDC,glyphFont);
- if(!glyphPreviousFont||glyphPreviousFont==HGDI_ERROR){DeleteObject(glyphFont);DeleteDC(glyphDC);glyphFont=nullptr;glyphDC=nullptr;glyphPreviousFont=nullptr;return false;}
- return true;
+ const auto& spec=cfg.lyricFont;
+ auto selectFont=[&](const wchar_t* face,int weight,bool italic,bool strict){
+  auto font=CreateFontW(-cfg.size,0,0,0,weight,italic?TRUE:FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,face);
+  if(!font)return false;
+  auto previous=SelectObject(glyphDC,font);
+  if(!previous||previous==HGDI_ERROR){DeleteObject(font);return false;}
+  wchar_t actual[LF_FACESIZE]{};
+  if(strict&&(!GetTextFaceW(glyphDC,LF_FACESIZE,actual)||CompareStringOrdinal(face,-1,actual,-1,TRUE)!=CSTR_EQUAL)){
+   SelectObject(glyphDC,previous);DeleteObject(font);return false;
+  }
+  glyphFont=font;glyphPreviousFont=previous;
+  TEXTMETRICW tm{};if(GetTextMetricsW(glyphDC,&tm))glyphLineHeight=tm.tmHeight+tm.tmExternalLeading;
+  return true;
+ };
+ // The default path is deliberately identical to v1.2.1.
+ auto report=[&](bool fallback){wchar_t actual[LF_FACESIZE]{};int n=GetTextFaceW(glyphDC,LF_FACESIZE,actual);auto name=n>0?fontcatalog::utf8(actual,int(std::wcslen(actual))):std::string{};reportFont(spec,name,fallback);};
+ if(spec==LyricFont{}){
+  if(selectFont(L"Microsoft YaHei",FW_NORMAL,false,false)){report(false);return true;}
+ }else{
+  auto face=wide(spec.face);bool ready=!face.empty()&&face.size()<LF_FACESIZE;
+  if(ready&&!spec.file.empty()){
+   ready=false;
+   if(validFontFile(spec.file)){
+    try{
+     const auto path=directory/L"fonts"/std::filesystem::u8path(spec.file);
+     std::error_code ec;const auto bytes=std::filesystem::file_size(path,ec);
+     if(!ec&&bytes>0&&bytes<=64u*1024u*1024u&&std::filesystem::is_regular_file(path,ec)&&!ec){
+      auto native=path.wstring();
+      if(AddFontResourceExW(native.c_str(),FR_PRIVATE|FR_NOT_ENUM,nullptr)>0){privateGlyphFontPath=std::move(native);ready=true;}
+     }
+    }catch(const std::exception&){ready=false;}
+   }
+  }
+  if(ready&&selectFont(face.c_str(),spec.weight,spec.italic,true)){report(false);return true;}
+  releasePrivateGlyphFont();
+  if(selectFont(L"Microsoft YaHei",FW_NORMAL,false,false)){report(true);return true;}
+ }
+ reportFont(spec,"",true);DeleteDC(glyphDC);glyphDC=nullptr;return false;
 }
+float lyricLineHeight(){if(cfg.lyricFont==LyricFont{})return cfg.size*1.35f;if(!prepareGlyphDC())return cfg.size*1.35f;return std::max(cfg.size*1.35f,float(glyphLineHeight));}
 // Upload only the occupied rectangle; preserve all already-cached atlas pixels.
 // Use DEFAULT texture + SYSTEMMEM staging, not DISCARD on a shared texture.
 IDirect3DTexture9* uploadGlyph(IDirect3DDevice9* dev,int width,int height,const std::vector<DWORD>& pixels,glyphatlas::UV& uv){
@@ -316,12 +366,13 @@ IDirect3DTexture9* uploadGlyph(IDirect3DDevice9* dev,int width,int height,const 
  texture->UnlockRect(0);return texture;
 }
 void releaseImage(const Image& im){if(im.texture)im.texture->Release();if(im.halo)im.halo->Release();}
-void clear(){for(auto& pair:cache)releaseImage(pair.second.image);cache.clear();glyphBytes=0;++glyphCacheGeneration;clearAtlas();}
+void clearGlyphTextures(){for(auto& pair:cache)releaseImage(pair.second.image);cache.clear();glyphBytes=0;++glyphCacheGeneration;clearAtlas();}
+void clear(){clearGlyphTextures();clearGlyphFont();}
 // Only evict between frames, when no draw holds a borrowed Image.
 void trimGlyphCache(){constexpr size_t maxBytes=64u*1024u*1024u;constexpr size_t maxEntries=2048;
  if(cache.size()<=maxEntries&&glyphBytes<=maxBytes)return;
  // Shelf pages cannot individually reclaim holes. Reset only between frames.
- if(!atlasPages.empty()){clear();return;}
+ if(!atlasPages.empty()){clearGlyphTextures();return;}
  std::vector<decltype(cache)::iterator> ordered;ordered.reserve(cache.size());for(auto it=cache.begin();it!=cache.end();++it)ordered.push_back(it);
  std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->second.used<b->second.used;});
  for(auto it:ordered){if(cache.size()<=maxEntries&&glyphBytes<=maxBytes)break;glyphBytes-=it->second.bytes;releaseImage(it->second.image);cache.erase(it);}
@@ -329,7 +380,21 @@ void trimGlyphCache(){constexpr size_t maxBytes=64u*1024u*1024u;constexpr size_t
 Image raster(IDirect3DDevice9* dev,const std::string& text){
  auto w=wide(text);if(w.empty()||w.size()>1024)return {};
  if(!prepareGlyphDC())return {};HDC dc=glyphDC;
- SIZE size{};GetTextExtentPoint32W(dc,w.data(),static_cast<int>(w.size()),&size);int width=std::clamp<int>(size.cx+32,32,4096),height=cfg.size+32;
+ // Missing single BMP glyphs explicitly fall back; complex text uses GDI linking.
+ struct RestoreFont {HDC dc;HGDIOBJ previous=nullptr;~RestoreFont(){if(previous&&previous!=HGDI_ERROR)SelectObject(dc,previous);}} restore{dc};
+ if(cfg.lyricFont!=LyricFont{}&&w.size()==1&&w[0]>=32&&!(w[0]>=0xd800&&w[0]<=0xdfff)){
+  WORD index=0;
+  if(GetGlyphIndicesW(dc,w.data(),1,&index,GGI_MARK_NONEXISTING_GLYPHS)!=GDI_ERROR&&index==0xffff){
+   if(!fallbackGlyphFont)fallbackGlyphFont=CreateFontW(-cfg.size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei");
+   if(fallbackGlyphFont)restore.previous=SelectObject(dc,fallbackGlyphFont);
+  }
+ }
+ SIZE size{};if(!GetTextExtentPoint32W(dc,w.data(),static_cast<int>(w.size()),&size))return {};
+ const int spacing=cfg.lyricFont.spacing;
+ struct RestoreSpacing {HDC dc;int old=0;bool active=false;~RestoreSpacing(){if(active)SetTextCharacterExtra(dc,old);}} spacingGuard{dc};
+ if(spacing&&w.size()>1){auto old=SetTextCharacterExtra(dc,spacing);if(old!=int(0x80000000u)){spacingGuard.old=old;spacingGuard.active=true;GetTextExtentPoint32W(dc,w.data(),static_cast<int>(w.size()),&size);}}
+ int width=std::clamp<int>(size.cx+32,32,4096),height=cfg.size+32;
+ if(cfg.lyricFont!=LyricFont{})height=std::max(height,int(size.cy)+32);
  if(height<=0||height>4096)return {};
  BITMAPINFO bi{};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=width;bi.bmiHeader.biHeight=-height;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;void* bits=nullptr;
  HBITMAP bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&bits,nullptr,0);Image result;
@@ -340,7 +405,7 @@ Image raster(IDirect3DDevice9* dev,const std::string& text){
   PatBlt(dc,0,0,width,height,BLACKNESS);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));TextOutW(dc,16,16,w.data(),static_cast<int>(w.size()));GdiFlush();
   std::vector<DWORD> pixels(size_t(width)*height);auto src=static_cast<DWORD*>(bits);
   for(size_t i=0;i<pixels.size();++i){DWORD alpha=std::max({src[i]&255,(src[i]>>8)&255,(src[i]>>16)&255});pixels[i]=(alpha<<24)|0xffffff;}
-  result.width=width;result.height=height;result.advance=float(size.cx);
+  result.width=width;result.height=height;result.advance=float(std::max(0,int(size.cx)+(w.size()==1?spacing:0)));
   result.texture=uploadGlyph(dev,width,height,pixels,result.uv);
   if(result.texture&&cfg.glow){
    std::vector<float> mask(pixels.size());for(size_t i=0;i<mask.size();++i)mask[i]=float(pixels[i]>>24)/255;
@@ -359,9 +424,11 @@ void remapUV(Vertex* vertices,unsigned count,glyphatlas::UV uv){
 }
 Image haloImage(Image im){im.texture=im.halo;im.uv=im.haloUv;return im;}
 void screenQuad(Vertex* out,Image im,float x,float y,float scale,float alpha,DWORD tint,float rotation){float r=x+im.width*scale,b=y+im.height*scale;DWORD color=(DWORD(std::clamp(alpha,0.f,1.f)*255)<<24)|(tint&0xffffff);Vertex v[4]={{x-.5f,y-.5f,0,1,color,0,0},{r-.5f,y-.5f,0,1,color,1,0},{x-.5f,b-.5f,0,1,color,0,1},{r-.5f,b-.5f,0,1,color,1,1}};if(rotation!=0){float cx=(x+r)*.5f,cy=(y+b)*.5f;for(auto& point:v){float dx=point.x-cx,dy=point.y-cy;point.x=cx+dx*std::cos(rotation)-dy*std::sin(rotation);point.y=cy+dx*std::sin(rotation)+dy*std::cos(rotation);}}appendQuad(out,v);remapUV(out,6,im.uv);}
+thread_local uint64_t immediateIssued=0,immediateSubmitted=0;
 void submitImmediate(IDirect3DDevice9* dev,IDirect3DTexture9* texture,const Vertex* vertices,unsigned count){
  if(!count)return;dev->SetTexture(0,texture);
- if(checked(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,count*2,vertices,sizeof(Vertex)),6,"DrawPrimitiveUP")&&!drewPixels){drewPixels=true;note("L4D2DangoMusic first textured draw submitted");}
+ ++immediateIssued;
+ if(checked(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,count*2,vertices,sizeof(Vertex)),6,"DrawPrimitiveUP")){++immediateSubmitted;if(!drewPixels){drewPixels=true;note("L4D2DangoMusic first textured draw submitted");}}
 }
 // Only merge adjacent draws of the same atlas page; preserve alpha ordering.
 struct QuadBatch {
@@ -430,7 +497,7 @@ void peakFrame(IDirect3DDevice9* dev,const State& state,int at,int64_t song,bool
  auto entry=std::make_unique<PeakEntry>(line,next,lease.index,clock,world?(attached?*attached:anchors.current):Vec3{},camera.epoch);entry->leaseId=lease.id;entry->retired=lease.retired;entry->exitLinger=lease.lingerMs;entry->exitFade=lease.fadeMs;entry->slot=lease.slot;entry->world=world;
  if(world&&!attached&&cfg.keepAway){entry->anchor=peak::keepDistance(entry->anchor,pose,cfg.layout.lyrics[lease.slot].distance);if(lease.retired<0){anchors.slots.remember(lease.slot,entry->anchor);anchors.current=entry->anchor;}}
  auto position=attached?ComponentPosition{.5f,.44f,200,attachmentSize}:cfg.layout.lyrics[lease.slot];auto initial=screenComponent(position,width,height,cfg.size);if(world)worldComponent(camera,entry->anchor,position,width,height,cfg.worldHeight,cfg.size,initial);float maxPixels=width*cfg.width*cfg.lineWidthScale/std::max(initial.scale,.02f);
- entry->layout=peak::layout(entry->animation.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.originalSize,cfg.size*1.35f);entry->translationLayout=peak::layout(entry->translated.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.translationSize,cfg.size*1.35f);entry->measureRevision=layoutGeneration;if(cfg.visual.smoothScale&&previousSize>0){entry->sizeMotion.value=previousSize;entry->sizeMotion.last=clock-1./60.;}if(!attached&&cfg.lyricMove&&previousReady){Vec3 destination=world?entry->anchor:Vec3{position.x,position.y,0};entry->travel.begin(previousPoint,destination,clock);}peakEntries.push_back(std::move(entry));}
+ entry->layout=peak::layout(entry->animation.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.originalSize,lyricLineHeight());entry->translationLayout=peak::layout(entry->translated.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.translationSize,lyricLineHeight());entry->measureRevision=layoutGeneration;if(cfg.visual.smoothScale&&previousSize>0){entry->sizeMotion.value=previousSize;entry->sizeMotion.last=clock-1./60.;}if(!attached&&cfg.lyricMove&&previousReady){Vec3 destination=world?entry->anchor:Vec3{position.x,position.y,0};entry->travel.begin(previousPoint,destination,clock);}peakEntries.push_back(std::move(entry));}
  visibleLyricIndex=at;
  for(size_t i=0;i<peakEntries.size();){auto& entry=*peakEntries[i];ExitFrame life;if(entry.retired>=0)life=exitFrame((clock-entry.retired)*1000,entry.exitLinger,entry.exitFade);
  if(life.done){peakEntries.erase(peakEntries.begin()+i);continue;}++i;
@@ -439,7 +506,7 @@ void peakFrame(IDirect3DDevice9* dev,const State& state,int at,int64_t song,bool
  if(world){if(attached){entry.anchor=*attached;}
  if(!attached&&entry.retired<0&&refreshWorldComponentAnchor(camera,pose,position,entry.anchor,cfg.reuseVisibleAnchor,cfg.reuseDistanceFactor,clock,entry.lastPlaced,cfg.reanchorMs)){anchors.slots.remember(entry.slot,entry.anchor);anchors.current=entry.anchor;}
  if(!attached&&cfg.keepAway){entry.anchor=peak::keepDistance(entry.anchor,pose,position.distance);if(entry.retired<0){anchors.slots.remember(entry.slot,entry.anchor);anchors.current=entry.anchor;}}if(!worldComponent(camera,(!attached&&entry.travel.active)?entry.travel.at(clock,cfg.moveMs/1000.f,cfg.moveCurve):entry.anchor,position,width,height,cfg.worldHeight,cfg.size,place))continue;}
- if(entry.measureRevision!=layoutGeneration){float maxPixels=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);entry.layout=peak::layout(entry.animation.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.originalSize,cfg.size*1.35f);entry.translationLayout=peak::layout(entry.translated.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.translationSize,cfg.size*1.35f);entry.measureRevision=layoutGeneration;}
+ if(entry.measureRevision!=layoutGeneration){float maxPixels=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);entry.layout=peak::layout(entry.animation.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.originalSize,lyricLineHeight());entry.translationLayout=peak::layout(entry.translated.glyphs,[&](const std::string& glyph){return image(dev,glyph).advance;},maxPixels/cfg.visual.translationSize,lyricLineHeight());entry.measureRevision=layoutGeneration;}
  float scale=entry.sizeMotion.sample(place.scale*cfg.size,clock,cfg.visual.smoothScale,cfg.visual.smoothMs)/cfg.size,center=place.x,top=place.y-entry.layout.height*scale*cfg.visual.originalSize*.5f;top+=visual::bobOffset(cfg.visual,clock,0)*height;
  top-=(cfg.visual.exit==0?life.lift:0)*(world?20.f*scale*cfg.size/cfg.worldHeight:height*.025f);
  auto drawLine=[&](const peak::Animation& animation,peak::VisibleAnimation& motion,const peak::Layout& layout,bool translated){
@@ -469,11 +536,11 @@ void drawPositionPreview(IDirect3DDevice9* dev,const GameCameraFrame& camera,boo
  drawPositionedText(dev,u8"作者 · Artist",cfg.layout.artist,camera,world,pose,width,height,cfg.accent,.7f);
  for(int i=0;i<cfg.layout.lyricCount;++i){const auto& position=cfg.layout.lyrics[i];auto place=screenComponent(position,width,height,cfg.size);
  if(world){Vec3 anchor;if(!componentAnchor(camera,pose,position,anchor)||!worldComponent(camera,anchor,position,width,height,cfg.worldHeight,cfg.size,place))continue;}
- Line line;line.text=u8"歌词 "+std::to_string(i+1)+u8" · 这是一句预览歌词";line.translation="Translation preview · "+std::to_string(i+1);auto chars=graphemes(line.text);int ordinal=0;for(auto& ch:chars)if(!peak::blank(ch)){int64_t onset=int64_t(ordinal++)*180;line.words.push_back({onset,180,ch.text});}peak::Animation animation(line,4000);auto translated=peak::translationAnimation(animation,line.translation,4000);
- auto measure=[&](const std::string& glyph){return image(dev,glyph).advance;};float maxWidth=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);auto layout=peak::layout(animation.glyphs,measure,maxWidth/cfg.visual.originalSize,cfg.size*1.35f);auto translatedLayout=peak::layout(translated.glyphs,measure,maxWidth/cfg.visual.translationSize,cfg.size*1.35f);
+ Line line;line.text=fontPreview.load()?(i%2?u8"夜空の星 · 한글 123":u8"晚风吹过 · 夜空の星 · 한글"):u8"歌词 "+std::to_string(i+1)+u8" · 这是一句预览歌词";line.translation=fontPreview.load()?"Aa Bb Cc 0123 - Font preview":"Translation preview · "+std::to_string(i+1);auto chars=graphemes(line.text);int ordinal=0;for(auto& ch:chars)if(!peak::blank(ch)){int64_t onset=int64_t(ordinal++)*180;line.words.push_back({onset,180,ch.text});}peak::Animation animation(line,4000);auto translated=peak::translationAnimation(animation,line.translation,4000);
+ auto measure=[&](const std::string& glyph){return image(dev,glyph).advance;};float maxWidth=width*cfg.width*cfg.lineWidthScale/std::max(place.scale,.02f);auto layout=peak::layout(animation.glyphs,measure,maxWidth/cfg.visual.originalSize,lyricLineHeight());auto translatedLayout=peak::layout(translated.glyphs,measure,maxWidth/cfg.visual.translationSize,lyricLineHeight());
  float top=place.y-layout.height*place.scale*cfg.visual.originalSize*.5f+(moving?visual::bobOffset(cfg.visual,clock,0)*height:0);float life=moving&&song>=3000?exitFrame(double(song-3000),0,cfg.transition).alpha:1;
  auto previewLine=[&](const peak::Animation& text,peak::VisibleAnimation& motion,const peak::Layout& measured,bool tr){float textScale=place.scale*(tr?cfg.visual.translationSize:cfg.visual.originalSize);for(const auto& glyph:measured.glyphs){auto frame=moving?peak::revealFrame(motion,text,glyph.index,song,clock,cfg.animationSpeed,cfg.progressiveReveal,!tr&&cfg.pop,!tr&&cfg.wiggle,cfg.wiggleFrequency,cfg.wiggleAmount,cfg.fallbackReveal):peak::GlyphFrame{1,1,0,0,0};if(frame.alpha<=0)continue;if(moving)frame.alpha*=visual::entrance(cfg.visual,motion,glyph.index,clock);if(!tr&&cfg.pop)frame.scale=1+(frame.scale-1)*cfg.visual.popStrength;auto tone=visual::shade(cfg.visual,text,glyph.index,song,lyricTint(glyph.index,text.glyphs.size(),clock),tr);auto exit=visual::retire(cfg.visual.exit,life,text.glyphs.size()>1?float(glyph.index)/float(text.glyphs.size()-1):0,text.textSeed+uint32_t(glyph.index)*257);auto im=image(dev,text.glyphs[glyph.index].text);float size=textScale*frame.scale*exit.scale;float y=top+(tr?layout.height*place.scale*cfg.visual.originalSize+cfg.visual.translationGap:0)+(glyph.y+cfg.size*.5f)*textScale-im.height*size*.5f+(frame.y+exit.y)*height/1080.f;styled(dev,im,place.x+(glyph.x+glyph.width*.5f)*textScale-im.width*size*.5f+(frame.x+exit.x)*height/1080.f,y,size,cfg.opacity*frame.alpha*exit.alpha*tone.alpha,tone.color,frame.rotation,tone.glow,tr&&!cfg.visual.translationFollow?cfg.visual.translationColor:cfg.accent);}};
- previewLine(animation,motions[i],layout,false);if(moving||cfg.translation)previewLine(translated,translationMotions[i],translatedLayout,true);
+ previewLine(animation,motions[i],layout,false);if(moving||cfg.translation||fontPreview.load())previewLine(translated,translationMotions[i],translatedLayout,true);
  }
 }
 void drawSongInfo(IDirect3DDevice9* dev,const State& state,const GameCameraFrame& camera,bool valid,const CameraPose& pose,float width,float height){
@@ -539,7 +606,24 @@ void wallGlyphs(IDirect3DDevice9* dev,const wall::Panel& panel,const GameCameraF
 // Prepare local-space quads at Present using the existing glyph atlas/animation.
 // Borrowed textures are used only before the next Present/Reset/cache trim.
 std::atomic<bool> worldFollowPreview{false};
-thread_local uint64_t worldFollowMissingSince=0;
+thread_local uint64_t worldFollowLastSubmitted=0;
+thread_local compat::Recovery followRecovery;
+thread_local bool followEarlyArmed=false;
+thread_local uint64_t followPairBefore=0,followMissBefore=0,followStageBefore=0;
+thread_local const char* followFailure="scene_or_depth_unavailable";
+thread_local bool followNoDepthProjectionUnavailable=false;
+void resetFollowRecovery(){followRecovery.reset();followEarlyArmed=false;followFailure="scene_or_depth_unavailable";}
+void observeFollowFailure(){
+ if(!followEarlyArmed)return;
+ if(world_follow::fault.load()){followFailure="state_restore_failed";return;}
+ if(source_scene::installed.load()){
+  if(source_scene::surfaceCaptures.load()==followPairBefore&&source_scene::surfaceProbeMisses.load()>followMissBefore)followFailure="depth_pair_unavailable";
+  else if(source_scene::stageConsumerCalls.load()>followStageBefore)followFailure="scene_draw_unavailable";
+  else followFailure="scene_or_depth_unavailable";
+ }else followFailure="compat_scene_unavailable";
+}
+thread_local const char* worldFollowEffective="idle";
+thread_local const char* worldFollowReason="waiting";
 thread_local bool worldFollowFallbackLogged=false,worldFollowLogActive=false,worldFollowCalibrated=false,worldFollowEverCalibrated=false;
 // Snapshot the selected renderer during the active session. Source hooks
 // are stopped before the final summary on level shutdown, so installed
@@ -610,8 +694,32 @@ void worldFollowSummary(int level,const char* reason) noexcept {
   }
  }catch(...){}
 }
+void publishWorldFollowRoute(const char* route,const char* reason){
+ if(std::strcmp(worldFollowEffective,route)==0&&std::strcmp(worldFollowReason,reason)==0)return;
+ worldFollowEffective=route;worldFollowReason=reason;
+ if(logger){std::string msg=std::string("WorldFollow route requested=")+(cfg.worldFollowOcclusion?"occluded_world":"no_depth_world")+" effective="+route+" reason="+reason+" no_depth_enabled="+std::to_string(cfg.worldFollowNoDepthFallback)+" screen_enabled="+std::to_string(cfg.worldFollowFallback);logger(plugin_log::Info,msg.c_str());}
+}
+std::string worldFollowStatus(const Config& c){
+ if(!c.worldFollow&&!worldFollowPreview.load())return u8"世界跟随未开启";
+ const std::string_view route=worldFollowEffective,reason=worldFollowReason;
+ if(route=="idle"&&reason=="no_demand")return u8"等待歌词";
+ if(route=="idle"||route=="waiting")return u8"等待场景数据";
+ if(route=="occluded_world")return reason=="submitted"?u8"真实遮挡：已提交绘制":u8"主场景提交状态未确认";
+ std::string prefix=!c.worldFollowOcclusion?u8"真实遮挡已关闭":
+  reason=="depth_pair_unavailable"?u8"场景深度配对失败":
+  reason=="scene_draw_unavailable"?u8"主场景绘制不可用":
+  reason=="state_restore_failed"?u8"渲染状态恢复失败":
+  reason=="camera_unavailable"?u8"世界坐标不可用":
+  reason=="world_projection_unavailable"?u8"世界投影不可用":u8"主场景或深度不可用";
+ if(route=="no_depth_world")return prefix+u8"，当前：无遮挡世界跟随";
+ if(route=="screen")return prefix+u8"，已回退至屏幕歌词";
+ if(route=="ordinary_world")return prefix+u8"，已回退至普通世界歌词";
+
+ if(route=="uncertain")return u8"绘制提交状态未确认，等待下一帧";
+ return prefix+u8"，歌词渲染暂不可用";
+}
 void worldFollowLogStop() noexcept {if(worldFollowLogActive){worldFollowSummary(plugin_log::Info,"inactive");worldFollowLogActive=false;}worldFollowSessionF7=false;worldFollowCalibrated=worldFollowEverCalibrated=false;}
-void worldFollowReset(){worldFollowLogStop();world_follow::release();followWorld.releaseStorage();std::vector<Vertex>().swap(followWorldVertices);worldFollowMissingSince=0;worldFollowFallbackLogged=false;}
+void worldFollowReset(){worldFollowLogStop();world_follow::release();followWorld.releaseStorage();std::vector<Vertex>().swap(followWorldVertices);resetFollowRecovery();worldFollowFallbackLogged=false;worldFollowEffective="idle";worldFollowReason="waiting";worldFollowLastSubmitted=followWorld.submittedQuads;}
 void prepareFollowWorldSample(IDirect3DDevice9* dev,const GameCameraFrame& camera){
  auto& w=followWorld;w.clearPlan();if(!camera.active)return;
  if(w.epoch!=camera.epoch){w.reset();w.epoch=camera.epoch;}
@@ -635,8 +743,8 @@ void prepareFollowWorld(IDirect3DDevice9* dev,const GameCameraFrame& camera,cons
   auto s=std::make_unique<WallSentence>(line,next,state);
   auto measure=[&](const std::string& g){return image(dev,g).advance;};
   const float maxPixels=cfg.size*(capacity==1?24.f:14.f)*cfg.lineWidthScale;
-  s->originalLayout=peak::layout(s->original.glyphs,measure,maxPixels/cfg.visual.originalSize,cfg.size*1.35f);
-  s->translationLayout=peak::layout(s->translated.glyphs,measure,maxPixels/cfg.visual.translationSize,cfg.size*1.35f);
+  s->originalLayout=peak::layout(s->original.glyphs,measure,maxPixels/cfg.visual.originalSize,lyricLineHeight());
+  s->translationLayout=peak::layout(s->translated.glyphs,measure,maxPixels/cfg.visual.translationSize,lyricLineHeight());
   w.entries.push_back({l.id,std::move(s)});
  }
  if(w.quads.capacity()<4096)w.quads.reserve(4096);
@@ -676,6 +784,66 @@ void prepareFollowWorld(IDirect3DDevice9* dev,const GameCameraFrame& camera,cons
  };
  metadata(state.title,cfg.showTitle,45,cfg.textColor,1);metadata(state.artist,cfg.showArtist,32,cfg.accent,.8f);
  w.settingsRef=renderedSettings;w.tick=uint64_t(now());w.ready=true;visibleLyricIndex=at;
+}
+// Reuse the exact same glyph quads, heading and panel geometry on both paths.
+// Present already owns a guarded backbuffer transaction with depth disabled.
+world_follow::Result submitFollowGeometry(IDirect3DDevice9* dev,unsigned width,unsigned height,
+ const GameCameraFrame& frame,const CameraPose& correctedPose,const Config& config,bool early){
+ using Result=world_follow::Result;auto& w=followWorld;
+ // Geometry remains in world space; count submitted quads, not just passes.
+ std::array<wall::Panel,3> panels{w.heading.panel(config.worldFollowLayout,0,config.worldFollowDistance,config.worldFollowTilt,config.worldFollowHeight,config.worldFollowX,config.worldFollowSpacing),w.heading.panel(config.worldFollowLayout,1,config.worldFollowDistance,config.worldFollowTilt,config.worldFollowHeight,config.worldFollowX,config.worldFollowSpacing),w.heading.panel(0,0,config.worldFollowDistance,0,config.worldFollowHeight,config.worldFollowX)};
+
+ auto& vertices=followWorldVertices;vertices.clear();
+ IDirect3DTexture9* texture=nullptr;bool ok=true;
+ size_t submitted=0;bool mayHaveIssued=false;
+ auto flush=[&](){
+  if(vertices.empty())return;
+  const size_t batchQuads=vertices.size()/6;
+  const bool textureReady=ok&&SUCCEEDED(dev->SetTexture(0,texture));
+  // An exception before this boundary has not submitted any primitives.
+  if(textureReady){mayHaveIssued=true;if(early)world_follow::drawMayHaveIssued=true;}
+  if(textureReady&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(vertices.size()/3),vertices.data(),sizeof(Vertex)))){
+   submitted+=batchQuads;w.submittedQuads+=batchQuads;
+  }else{ok=false;++w.drawFailures;}
+  vertices.clear();
+ };
+ for(const auto& q:w.quads){
+  const float scale=config.worldFollowSize;auto panel=panels[q.slot<0?2:std::clamp(q.slot,0,1)];panel.center=panel.center+panel.right*(q.x*scale)+panel.up*(q.y*scale);
+  auto r=panel.right,u=panel.up;panel.right=r*std::cos(q.angle)+u*std::sin(q.angle);panel.up=u*std::cos(q.angle)-r*std::sin(q.angle);panel.width=q.w*scale;panel.height=q.h*scale;
+  Vertex v[6];if(!wallVertices(v,panel,frame,float(width),float(height),q.color,&correctedPose)){
+   ++w.geometryRejects;continue;
+  }
+  ++w.projectedQuads;
+  if(world_follow::viewportOverlap(v,6,float(width),float(height)))++w.onscreenQuads;
+  remapUV(v,6,q.im.uv);
+  if(texture!=q.im.texture||vertices.size()+6>12288){flush();texture=q.im.texture;}
+  if(!ok)break;vertices.insert(vertices.end(),v,v+6);
+ }
+ if(ok)flush();
+ // Partial submission cannot be safely undone without a scene copy. Suppress
+ // duplicate late lyrics even if a draw fails; log once and retry next frame.
+ if(!ok)checked(E_FAIL,27,early?"WorldFollow early draw":"WorldFollow no-depth draw");
+ // Successful setup and matrix validation are NOT evidence that a lyric was
+ // submitted. On a fully clipped/rejected frame return Unavailable so the
+ // caller can apply the user's existing fallback setting.
+ if(!world_follow::submittedAny(submitted)){
+  ++w.emptyDraws;
+  // No primitive was submitted: this may be failed projection, not a
+  // successfully hidden lyric. Permit the following screen/world fallback.
+  if(!early&&ok&&!mayHaveIssued)followNoDepthProjectionUnavailable=true;
+  return !early&&mayHaveIssued?Result::Handled:Result::Unavailable;
+ }
+ // If an earlier batch succeeded, do not double-submit after a later error.
+ return Result::Handled;
+}
+
+world_follow::Result drawFollowNoDepth(IDirect3DDevice9* dev,unsigned width,unsigned height,const GameCameraFrame& frame){
+ using Result=world_follow::Result;auto& w=followWorld;const auto tick=uint64_t(now());
+ CameraPose pose{};followNoDepthProjectionUnavailable=false;
+ if(!w.ready||w.quads.empty()||w.epoch!=frame.epoch||frame.width!=width||frame.height!=height||!usableCamera(frame,tick,pose))return Result::Unavailable;
+ if(w.preview)w.heading.reset();
+ if(!w.heading.update(frame,pose,tick,cfg.worldFollowMs))return Result::Unavailable;
+ return submitFollowGeometry(dev,width,height,frame,pose,cfg,false);
 }
 world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsigned height){
  // If this scene fails to verify, re-enable legacy sampling on the next
@@ -750,45 +918,7 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
  // Skip the expensive legacy cViewProj shader probes until that stops being true.
  world_follow::noteSceneProjection(authoritative);
 
- // Geometry remains in world space; count submitted quads, not just passes.
- std::array<wall::Panel,3> panels{w.heading.panel(current->worldFollowLayout,0,current->worldFollowDistance,current->worldFollowTilt,current->worldFollowHeight,current->worldFollowX,current->worldFollowSpacing),w.heading.panel(current->worldFollowLayout,1,current->worldFollowDistance,current->worldFollowTilt,current->worldFollowHeight,current->worldFollowX,current->worldFollowSpacing),w.heading.panel(0,0,current->worldFollowDistance,0,current->worldFollowHeight,current->worldFollowX)};
-
- auto& vertices=followWorldVertices;vertices.clear();
- IDirect3DTexture9* texture=nullptr;bool ok=true;
- size_t submitted=0;
- auto flush=[&](){
-  if(vertices.empty())return;
-  const size_t batchQuads=vertices.size()/6;
-  const bool textureReady=ok&&SUCCEEDED(dev->SetTexture(0,texture));
-  // An exception before this boundary has not submitted any primitives.
-  if(textureReady)world_follow::drawMayHaveIssued=true;
-  if(textureReady&&SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(vertices.size()/3),vertices.data(),sizeof(Vertex)))){
-   submitted+=batchQuads;w.submittedQuads+=batchQuads;
-  }else{ok=false;++w.drawFailures;}
-  vertices.clear();
- };
- for(const auto& q:w.quads){
-  const float scale=current->worldFollowSize;auto panel=panels[q.slot<0?2:std::clamp(q.slot,0,1)];panel.center=panel.center+panel.right*(q.x*scale)+panel.up*(q.y*scale);
-  auto r=panel.right,u=panel.up;panel.right=r*std::cos(q.angle)+u*std::sin(q.angle);panel.up=u*std::cos(q.angle)-r*std::sin(q.angle);panel.width=q.w*scale;panel.height=q.h*scale;
-  Vertex v[6];if(!wallVertices(v,panel,frame,float(width),float(height),q.color,&correctedPose)){
-   ++w.geometryRejects;continue;
-  }
-  ++w.projectedQuads;
-  if(world_follow::viewportOverlap(v,6,float(width),float(height)))++w.onscreenQuads;
-  remapUV(v,6,q.im.uv);
-  if(texture!=q.im.texture||vertices.size()+6>12288){flush();texture=q.im.texture;}
-  if(!ok)break;vertices.insert(vertices.end(),v,v+6);
- }
- if(ok)flush();
- // Partial submission cannot be safely undone without a scene copy. Suppress
- // duplicate late lyrics even if a draw fails; log once and retry next frame.
- if(!ok)checked(E_FAIL,27,"WorldFollow early draw");
- // Successful setup and matrix validation are NOT evidence that a lyric was
- // submitted. On a fully clipped/rejected frame return Unavailable so the
- // caller can apply the user's existing fallback setting.
- if(!world_follow::submittedAny(submitted)){++w.emptyDraws;return Result::Unavailable;}
- // If an earlier batch succeeded, do not double-submit after a later error.
- return Result::Handled;
+ return submitFollowGeometry(dev,width,height,frame,correctedPose,*current,true);
 }
 
 // Verified F7 single-stage world-lyric renderer. Present owns glyph textures
@@ -796,11 +926,11 @@ world_follow::Result drawFollowWorld(IDirect3DDevice9* dev,unsigned width,unsign
 // The real Source frame and depth buffer are checked before this entry.
 bool drawF7Stage(IDirect3DDevice9* dev,const GameCameraFrame& frame) noexcept {
  try{
-  if(!dev||!followWorld.ready||followWorld.quads.empty()||f7DrawFrame||
+  if(!followEarlyArmed||!dev||!followWorld.ready||followWorld.quads.empty()||f7DrawFrame||
      world_follow::fault.load(std::memory_order_acquire)||
      source_camera::renderScope!=1)return false;
   const auto settingsNow=std::atomic_load(&settings);
-  if(!settingsNow->worldFollow&&!worldFollowPreview.load())return false;
+  if(!settingsNow->worldFollowOcclusion||(!settingsNow->worldFollow&&!worldFollowPreview.load()))return false;
   if(frame.epoch!=followWorld.epoch)return false;
   // An engine-native RenderTriangle can enqueue owned geometry safely;
   // borrowed D3D9 glyph textures cannot be pushed through Source's queue.
@@ -830,7 +960,7 @@ void drawWallContents(IDirect3DDevice9* dev,const wall::Panel& panel,const GameC
  if(preview||cfg.showTitle)wallPositionedText(dev,panel,camera,width,height,limited(sentence.title),layout.title,.12f,(DWORD(255*opacity)<<24)|(cfg.textColor&0xffffff));
  if(preview||cfg.showArtist)wallPositionedText(dev,panel,camera,width,height,limited(sentence.artist),layout.artist,.09f,(DWORD(255*opacity)<<24)|(cfg.accent&0xffffff));
  auto measure=[&](const std::string& text){return image(dev,text).advance;};float maxPixels=cfg.size*18.f*cfg.lineWidthScale;
- if(!sentence.layoutReady||sentence.layoutRevision!=layoutGeneration){sentence.originalLayout=peak::layout(sentence.original.glyphs,measure,maxPixels/cfg.visual.originalSize,cfg.size*1.35f);sentence.translationLayout=peak::layout(sentence.translated.glyphs,measure,maxPixels/cfg.visual.translationSize,cfg.size*1.35f);sentence.layoutRevision=layoutGeneration;sentence.layoutReady=true;}
+ if(!sentence.layoutReady||sentence.layoutRevision!=layoutGeneration){sentence.originalLayout=peak::layout(sentence.original.glyphs,measure,maxPixels/cfg.visual.originalSize,lyricLineHeight());sentence.translationLayout=peak::layout(sentence.translated.glyphs,measure,maxPixels/cfg.visual.translationSize,lyricLineHeight());sentence.layoutRevision=layoutGeneration;sentence.layoutReady=true;}
  const auto& original=sentence.originalLayout;const auto& translation=sentence.translationLayout;
  bool showTranslation=(preview||cfg.translation)&&!translation.glyphs.empty();float widest=1;for(auto row:original.rows)widest=std::max(widest,row*cfg.visual.originalSize);if(showTranslation)for(auto row:translation.rows)widest=std::max(widest,row*cfg.visual.translationSize);
  float contentHeight=original.height*cfg.visual.originalSize+(showTranslation?cfg.visual.translationGap+translation.height*cfg.visual.translationSize:0);float unit=std::min(panel.width*.9f/widest,panel.height*.62f/std::max(contentHeight,1.f));unit=std::min(unit,panel.height*.27f/std::max(cfg.size,1))*layout.lyrics.size;
@@ -1022,7 +1152,16 @@ bool prepareRender(IDirect3DDevice9* dev,const PresentInfo* present,RenderPlan& 
  auto& preview=plan.preview;preview=positionPreview.load()||wallPositionPreview.load();bool escapeDown=(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0;if(preview&&!nativeHud.isOpen()&&escapeDown&&!escapeHeld){positionPreview=false;wallPositionPreview=false;preview=false;}escapeHeld=escapeDown;
  if(displayResetRequested.exchange(false)){cinematicRender.reset();worldPeakEntries.clear();entityPeakEntries.clear();worldLyricLifecycle.reset();entityLyricLifecycle.reset();wallTextState.reset();anchors.reset();entityTracker.reset();playbackCursor={};playbackDisplay={};peakIndex=-1;visibleLyricIndex=-1;++layoutGeneration;}
  auto currentSettings=std::atomic_load(&settings);
- if(renderedSettings!=currentSettings){const bool rasterChanged=!renderedSettings||cfg.size!=currentSettings->size||cfg.glow!=currentSettings->glow||(cfg.glow&&cfg.glowRadius!=currentSettings->glowRadius);cfg=*currentSettings;if(rasterChanged)clear();++layoutGeneration;renderedSettings=currentSettings;}
+ const bool reloadFont=fontReloadRequested.exchange(false);
+ if(renderedSettings!=currentSettings||reloadFont){
+  if(renderedSettings!=currentSettings&&(!renderedSettings||cfg.worldFollow!=currentSettings->worldFollow||cfg.worldFollowOcclusion!=currentSettings->worldFollowOcclusion||cfg.worldFollowNoDepthFallback!=currentSettings->worldFollowNoDepthFallback||cfg.worldFollowFallback!=currentSettings->worldFollowFallback))resetFollowRecovery();
+  const bool fontChanged=reloadFont||!renderedSettings||cfg.size!=currentSettings->size||cfg.lyricFont!=currentSettings->lyricFont;
+  const bool rasterChanged=fontChanged||cfg.glow!=currentSettings->glow||(cfg.glow&&cfg.glowRadius!=currentSettings->glowRadius);
+  cfg=*currentSettings;
+  if(rasterChanged)clearGlyphTextures();
+  if(fontChanged)clearGlyphFont();
+  ++layoutGeneration;renderedSettings=currentSettings;
+ }
  auto& wallMode=plan.wallMode;wallMode=source_walls::enabled.load();
  auto& notice=plan.notice;notice=std::atomic_load(&menuNotice);
  auto& showNotice=plan.showNotice;const auto tick=uint64_t(now());showNotice=!notice->text.empty()&&tick>=notice->tick&&tick-notice->tick<2000;
@@ -1066,7 +1205,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  for(auto stage:{D3DTSS_COLOROP,D3DTSS_ALPHAOP})dev->SetTextureStageState(0,stage,D3DTOP_MODULATE);
  dev->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);dev->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);dev->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);dev->SetTextureStageState(0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE);dev->SetTextureStageState(0,D3DTSS_TEXCOORDINDEX,0);dev->SetTextureStageState(0,D3DTSS_TEXTURETRANSFORMFLAGS,D3DTTFF_DISABLE);dev->SetTextureStageState(1,D3DTSS_COLOROP,D3DTOP_DISABLE);dev->SetTextureStageState(1,D3DTSS_ALPHAOP,D3DTOP_DISABLE);
  dev->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);dev->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);dev->SetSamplerState(0,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP);dev->SetSamplerState(0,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP);dev->SetSamplerState(0,D3DSAMP_SRGBTEXTURE,FALSE);
- if(cfg.enabled&&cfg.demo&&!preview&&!wallMode){auto banner=image(dev,"L4D2DangoMusic 1.2.1 DEMO - "+std::string(path?"SwapChain":"Device"));draw(dev,banner,16,16,std::min(1.f,desc.Width*.9f/std::max(banner.width,1)),1.f);}
+ if(cfg.enabled&&cfg.demo&&!preview&&!wallMode){auto banner=image(dev,"L4D2DangoMusic 1.2.2 DEMO - "+std::string(path?"SwapChain":"Device"));draw(dev,banner,16,16,std::min(1.f,desc.Width*.9f/std::max(banner.width,1)),1.f);}
  auto camera=std::atomic_load(&source_camera::snapshot);const auto& gameFrame=*camera;CameraPose pose;
  bool cameraGood=usableCamera(gameFrame,now(),pose);bool cameraValid=cfg.worldLyrics&&cameraGood;
  auto chosenFrame=std::atomic_load(&source_entities::followSnapshot);auto chosenRequest=followState->target;follow::Pose chosen;bool automaticChosen=false;
@@ -1082,33 +1221,70 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
   source_scene::planningFrame(f7PlanCamera,source_camera::epoch,
                                unsigned(desc.Width),unsigned(desc.Height),uint64_t(now()));
  const GameCameraFrame& followPlanCamera=f7Plan?f7PlanCamera:gameFrame;
- if(!followRoute){followWorld.releaseStorage();if(followWorldVertices.capacity())std::vector<Vertex>().swap(followWorldVertices);worldFollowMissingSince=0;worldFollowFallbackLogged=false;}else if(worldSample){worldFollowMissingSince=0;worldFollowFallbackLogged=false;}int route=followRoute?4:cinematicRoute?3:entityValid?2:wallMode?1:0;static int previousRoute=0;bool worldDrawn=false;
+ if(!followRoute){followWorld.releaseStorage();if(followWorldVertices.capacity())std::vector<Vertex>().swap(followWorldVertices);resetFollowRecovery();worldFollowFallbackLogged=false;worldFollowLastSubmitted=followWorld.submittedQuads;publishWorldFollowRoute("idle","waiting");}int route=followRoute?4:cinematicRoute?3:entityValid?2:wallMode?1:0;static int previousRoute=0;bool worldDrawn=false;
  if((route==3)!=(previousRoute==3)){cinematicRender.reset();worldPeakEntries.clear();worldLyricLifecycle.reset();entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();wallTextState.reset();anchors.reset();++layoutGeneration;}
  if(route!=previousRoute&&(route==4||previousRoute==4)){worldPeakEntries.clear();worldLyricLifecycle.reset();}
  if(!preview&&route!=previousRoute){note(std::string("Lyric route: ")+(route==3?"cinematic":route==4?"world-follow":route==2?"entity":route==1?"wall":"world"));if(previousRoute==0)worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);if(route!=2){entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();}previousRoute=route;}
  if(cfg.enabled&&cfg.worldLyrics&&build::diagnostics&&cfg.debugOverlay&&!preview&&!wallMode){auto status=image(dev,cameraValid?std::string("GAME CAMERA: ACTIVE"):std::string("GAME CAMERA: ")+source_camera::status()+" - screen fallback");draw(dev,status,16,cfg.demo?64.f:16.f,std::min(.65f,desc.Width*.9f/std::max(status.width,1)),.8f,cameraValid?0x99ffbb:0xffcc88);}
- if(worldSample){worldDrawn=true;worldPeakEntries.clear();worldLyricLifecycle.reset();prepareFollowWorldSample(dev,followPlanCamera);}
+ if(followRoute){
+  worldDrawn=true;
+  if(worldSample)prepareFollowWorldSample(dev,followPlanCamera);
+  else prepareFollowWorld(dev,followPlanCamera,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
+  const bool demand=worldSample||display.metadata||(display.lyrics&&at>=0);
+  // Metadata-only playback has no primary world geometry. It must not wait
+  // 500 ms for a depth draw that was never scheduled.
+  const bool primaryDemand=worldSample||(display.lyrics&&at>=0);
+  const auto tick=uint64_t(now());
+  const bool earlyHandled=cfg.worldFollowOcclusion&&primaryDemand&&world_follow::handled;
+  const bool earlySubmitted=earlyHandled&&followWorld.submittedQuads>worldFollowLastSubmitted&&!world_follow::fault.load();
+  if(primaryDemand&&!earlySubmitted)observeFollowFailure();
+  const bool fallback=followRecovery.observe(tick,cfg.worldFollowOcclusion,primaryDemand,followEarlyArmed,earlySubmitted,world_follow::fault.load());
+  const bool holdForPrimary=cfg.worldFollowOcclusion&&primaryDemand&&followWorld.ready&&!fallback;
+  const char* reason=cfg.worldFollowOcclusion?followFailure:"occlusion_disabled";
+  auto classic=[&](bool world)->compat::Submission{
+   const auto issued=immediateIssued,submitted=immediateSubmitted;
+   if(worldSample)drawPositionPreview(dev,gameFrame,world,pose,float(desc.Width),float(desc.Height));
+   else{
+    if(world)anchors.update(gameFrame,pose,state->key,at);
+    if(display.metadata)drawSongInfo(dev,*state,gameFrame,world,pose,float(desc.Width),float(desc.Height));
+    if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),world,gameFrame,pose,float(desc.Width),float(desc.Height));
+   }
+   return immediateSubmitted>submitted?compat::Submission::Submitted:
+          immediateIssued>issued?compat::Submission::Uncertain:compat::Submission::Unavailable;
+  };
+  const auto selected=compat::dispatch(demand,earlyHandled,earlySubmitted,holdForPrimary,
+   cfg.worldFollowNoDepthFallback&&primaryDemand,cfg.worldFollowFallback,cameraGood,
+   [&]{
+    const auto before=followWorld.submittedQuads;
+    const auto &cameraForFallback=f7Plan?followPlanCamera:gameFrame;
+    auto r=drawFollowNoDepth(dev,unsigned(desc.Width),unsigned(desc.Height),cameraForFallback);
+    if(r==world_follow::Result::Handled)return followWorld.submittedQuads>before?
+       compat::Submission::Submitted:compat::Submission::Uncertain;
+    if(!cameraGood&&!f7Plan)reason="camera_unavailable";
+    else if(followNoDepthProjectionUnavailable)reason="world_projection_unavailable";
+    return compat::Submission::Unavailable;
+   },
+   [&]{return classic(false);},
+   [&]{return classic(true);});
+  switch(selected){
+   case compat::Route::Idle:publishWorldFollowRoute("idle","no_demand");break;
+   case compat::Route::Primary:publishWorldFollowRoute("occluded_world","submitted");break;
+   case compat::Route::Waiting:publishWorldFollowRoute("waiting","scene_or_depth_pending");break;
+   case compat::Route::NoDepthWorld:publishWorldFollowRoute("no_depth_world",reason);break;
+   case compat::Route::Screen:publishWorldFollowRoute("screen",reason);break;
+   case compat::Route::OrdinaryWorld:publishWorldFollowRoute("ordinary_world",reason);break;
+   case compat::Route::Uncertain:publishWorldFollowRoute("uncertain","submission_uncertain");break;
+   case compat::Route::Unavailable:publishWorldFollowRoute("unavailable",reason);break;
+  }
+  if(selected==compat::Route::Primary||selected==compat::Route::NoDepthWorld){
+   worldPeakEntries.clear();worldLyricLifecycle.reset();
+  }
+  worldFollowLastSubmitted=followWorld.submittedQuads;
+ }
  else if(!cfg.enabled&&!preview&&!followPositionPreview.load()){}
- else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid,pose,float(desc.Width),float(desc.Height));}
+ else if(preview){if(wallPositionPreview.load())drawWallLayoutPreview(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height));else drawPositionPreview(dev,gameFrame,cameraValid&&!fontPreview.load(),pose,float(desc.Width),float(desc.Height));}
  else if(cinematicRoute){
   drawCinematicLyrics(dev,gameFrame,cameraGood,pose,float(desc.Width),float(desc.Height),*state,display,at);
- }
- else if(followRoute){
-  worldDrawn=true;
-  auto& missingSince=worldFollowMissingSince;auto fallbackTick=uint64_t(now());
-  if(world_follow::handled)missingSince=0;else if(!missingSince||fallbackTick<missingSince)missingSince=fallbackTick;
-  const bool screenFallback=world_follow::fallback(world_follow::handled,cfg.worldFollowFallback)&&fallbackTick-missingSince>=500&&(display.metadata||display.lyrics);
-  if(screenFallback!=worldFollowFallbackLogged){
-    worldFollowFallbackLogged=screenFallback;
-    if(logger)logger(screenFallback?plugin_log::Warning:plugin_log::Info,
-                     screenFallback?"WorldFollow screen fallback entered":"WorldFollow screen fallback left");
-    if(screenFallback)worldFollowSummary(plugin_log::Warning,"screen-fallback");
-   }
-  if(screenFallback){
-   if(display.metadata)drawSongInfo(dev,*state,gameFrame,false,pose,float(desc.Width),float(desc.Height));
-   if(display.lyrics)peakFrame(dev,*state,at,lyricPosition(position,cfg.demo?0:cfg.offset),false,gameFrame,pose,float(desc.Width),float(desc.Height));
-  }else if(!worldPeakEntries.empty()){worldPeakEntries.clear();worldLyricLifecycle.reset();}
-  prepareFollowWorld(dev,followPlanCamera,*state,display,at,lyricPosition(position,cfg.demo?0:cfg.offset),display.reset);
  }
  else if(entityValid){
  auto id=follow::effectiveHandle(*chosenFrame,chosenRequest);auto record=follow::find(*chosenFrame,id);auto raw=follow::anchor(chosen,*followState);if(automaticChosen&&record)raw.z+=autofollow::headLift(*record);auto target=entityTracker.select(raw,gameFrame.epoch,id,now()/1000.,cfg.entitySmooth,cfg.moveMs/1000.f,cfg.moveCurve);target.z+=follow::bobOffset(*followState,now()/1000.);
@@ -1138,10 +1314,11 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  return FAILED(restoration)?E_UNEXPECTED:result;
 }
 bool load(const std::filesystem::path& pluginDirectory){try{directory=pluginDirectory/L"L4D2DangoMusic";auto path=directory/L"config.json";
+ std::error_code fontDirectoryError;std::filesystem::create_directories(directory/L"fonts",fontDirectoryError);
  if(std::filesystem::exists(path)){std::ifstream f(path);cfg=decodeConfig(nlohmann::json::parse(f));}
  std::atomic_store(&settings,std::make_shared<const Config>(cfg));std::atomic_store(&savedSettings,std::filesystem::exists(path)?std::make_shared<const Config>(cfg):std::shared_ptr<const Config>{});source_walls::configure(cfg);nativeHud.loadAppearance(cfg.hud);externalCameraTest.store(cfg.cinematicEnabled);
 
- note("L4D2DangoMusic 1.2.1 config="+path.u8string()+" mode="+(cfg.demo?"DEMO":"BLF/LX")+" port="+std::to_string(cfg.port)+" offsetMs="+std::to_string(cfg.offset)+" displayMode="+cfg.mode);
+ note("L4D2DangoMusic 1.2.2 config="+path.u8string()+" mode="+(cfg.demo?"DEMO":"BLF/LX")+" port="+std::to_string(cfg.port)+" offsetMs="+std::to_string(cfg.offset)+" displayMode="+cfg.mode);
  note("Steam sync fix1: in-game SteamClient user/pipe lifecycle probes disabled");
  if(stopping.load())return FALSE;worker=reinterpret_cast<HANDLE>(_beginthreadex(nullptr,0,&musicWorkerMain,nullptr,0,nullptr));if(!worker){note("Music worker start failed");return FALSE;}return TRUE;}catch(const std::exception& e){if(logger)logger(LDB_HOST_LOG_ERROR,e.what());return FALSE;}catch(...){return FALSE;}}
 void WINAPI created(IDirect3DDevice9*){worldFollowReset();world_follow::installed=nullptr;world_follow::diagnosticInstalled=nullptr;renderResources.release();nativeHud.release();wallTextState.reset();++deviceGeneration;anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();reportedErrors=0;drewPixels=false;note("L4D2DangoMusic device lifecycle: created/destroyed; textures cleared");}
@@ -1154,7 +1331,7 @@ namespace {
 // released its resources. Settings/preview/notice/playback changes wake it.
 thread_local bool renderIdle=false;
 bool canSkipIdleRender(){
- if(!renderIdle||worldFollowPreview.load())return false;
+ if(!renderIdle||worldFollowPreview.load()||fontReloadRequested.load())return false;
  runtime_demand::IdleInput i;i.previouslyIdle=true;
  i.resetPending=displayResetRequested.load()||resetDisplayRevision.load();
  i.preview=positionPreview.load()||wallPositionPreview.load()||followPositionPreview.load();i.menu=nativeHud.isOpen();
@@ -1181,7 +1358,8 @@ BOOL WINAPI presentEnter(void*) noexcept {
 void WINAPI presentLeave(void*) noexcept {lifetime::callbacks.fetch_sub(1);}
 HRESULT WINAPI presentPrepare(void*,const l4npresent::Frame* frame){
  // Demand-gated: F7 stage only observes the scene when world-follow is used.
- const bool worldWanted=cfg.worldFollow||worldFollowPreview.load();
+ const auto worldSettings=std::atomic_load(&settings);
+ const bool worldWanted=worldSettings->worldFollowOcclusion&&((worldSettings->enabled&&worldSettings->worldFollow)||worldFollowPreview.load());
  source_scene::wanted.store(worldWanted,std::memory_order_release);
  source_scene::bindDevice(worldWanted?frame->device:nullptr);
  world_follow::disarm();
@@ -1216,7 +1394,9 @@ HRESULT WINAPI presentDraw(void*,const l4npresent::Draw* draw){
 void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
  preparedPlan.reset();if(outcome==l4npresent::RestoreFailed)++restoreErrors;
  try{
-  if(outcome==l4npresent::Drawn&&followWorld.ready&&!lifetime::closing.load()){
+  followEarlyArmed=outcome==l4npresent::Drawn&&followWorld.ready&&!followWorld.quads.empty()&&!lifetime::closing.load()&&followRecovery.arm(uint64_t(now()),cfg.worldFollowOcclusion,true,world_follow::fault.load());
+  followPairBefore=source_scene::surfaceCaptures.load();followMissBefore=source_scene::surfaceProbeMisses.load();followStageBefore=source_scene::stageConsumerCalls.load();
+  if(followEarlyArmed){
    if(source_scene::installed.load(std::memory_order_acquire)){
     worldFollowSessionF7=true;
     // F7 is the sole world-lyric stage whenever the verified hook is installed.
@@ -1234,7 +1414,7 @@ void WINAPI presentFinish(void*,std::uint32_t outcome) noexcept {
     world_follow::release();worldFollowLogStop();
    }
   }else{world_follow::release();worldFollowLogStop();}
- }catch(...){world_follow::release();worldFollowLogStop();}worldFrameDevice=nullptr;
+ }catch(...){followEarlyArmed=false;world_follow::release();worldFollowLogStop();}worldFrameDevice=nullptr;
 }
 HRESULT WINAPI presentCreated(void*,IDirect3DDevice9* d){cfg=*std::atomic_load(&settings);created(d);renderIdle=false;return S_OK;}
 HRESULT WINAPI presentBeforeReset(void*,IDirect3DDevice9* d,const D3DPRESENT_PARAMETERS* p,BOOL ex){source_scene::wanted=false;source_scene::bindDevice(nullptr);beforeReset(d,p,ex);return S_OK;}
@@ -1249,21 +1429,21 @@ void fileLog(int level,const char* message){static plugin_log::Sink sink;sink.wr
 std::string menuText;
 const char* menuAction(void*);
 std::string escaped(std::string s){std::string out;for(char c:s){if(c=='"'||c=='\\')out+='\\';if(c!='\r'&&c!='\n')out+=c;}return out;}
-std::string item(const std::string& label,uintptr_t id){if(label.rfind(u8"返回",0)==0&&id!=847)return {};char callback[32],data[32];std::snprintf(callback,sizeof(callback),"0x%lx",static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&menuAction)));std::snprintf(data,sizeof(data),"0x%lx",static_cast<unsigned long>(id));return "\""+escaped(label)+"\" { \"callback\" \""+callback+"\" \"user_data\" \""+data+"\" }\n";}
+std::string item(const std::string& label,uintptr_t id,bool reserved=false){if(label.rfind(u8"返回",0)==0&&id!=847)return {};char callback[32],data[32];std::snprintf(callback,sizeof(callback),"0x%lx",static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&menuAction)));std::snprintf(data,sizeof(data),"0x%lx",static_cast<unsigned long>(id));return "\""+escaped(label)+"\" { \"callback\" \""+callback+"\" \"user_data\" \""+data+"\""+(reserved?" \"reserved\" \"1\"":"")+" }\n";}
 const char* page(const std::string& title,const std::string& rows,unsigned pinned=0){menuText="\""+escaped(title)+"\" {\n"+(pinned?"\"pinned_rows\" \""+std::to_string(pinned)+"\"\n":std::string{})+rows+"}\n";return menuText.c_str();}
-const char* menuPage(const hud::Document& doc){std::string rows;if(!doc.note.empty())rows="\"description\" \""+escaped(doc.note)+"\"\n";if(!doc.sections.empty()){std::string starts;for(auto n:doc.sections){if(!starts.empty())starts+=",";starts+=std::to_string(n);}rows+="\"page_starts\" \""+starts+"\"\n";}for(auto& row:doc.rows)rows+=item(row.label,row.action);return page(doc.title,rows,unsigned(doc.pinned));}
+const char* menuPage(const hud::Document& doc){std::string rows;if(!doc.note.empty())rows="\"description\" \""+escaped(doc.note)+"\"\n";if(!doc.sections.empty()){std::string starts;for(auto n:doc.sections){if(!starts.empty())starts+=",";starts+=std::to_string(n);}rows+="\"page_starts\" \""+starts+"\"\n";}for(auto& row:doc.rows)rows+=item(row.label,row.action,row.reserved);return page(doc.title,rows,unsigned(doc.pinned));}
 #if DANGO_DIAGNOSTICS
 std::vector<std::string> relatedModules(){std::vector<std::string> paths;HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE|TH32CS_SNAPMODULE32,GetCurrentProcessId());if(snapshot==INVALID_HANDLE_VALUE)return paths;MODULEENTRY32W entry{};entry.dwSize=sizeof(entry);
  if(Module32FirstW(snapshot,&entry))do{if(entry.hModule==ownModule)continue;std::wstring name=entry.szModule;std::transform(name.begin(),name.end(),name.begin(),[](wchar_t c){return c>=L'A'&&c<=L'Z'?c+32:c;});
  if(name.find(L"dango")!=std::wstring::npos||GetProcAddress(entry.hModule,"L4D2DangoMusicShutdown")||GetProcAddress(entry.hModule,"LDBDangoMusicShutdown"))paths.push_back(std::filesystem::path(entry.szExePath).u8string());}while(Module32NextW(snapshot,&entry));CloseHandle(snapshot);return paths;}
-const char* diagnosticMenu(bool audit=true){std::string rows=item(u8"版本：1.2.1；进程："+std::to_string(GetCurrentProcessId()),0)+item(u8"当前 DLL："+ownPath.u8string(),0);auto others=relatedModules();
+const char* diagnosticMenu(bool audit=true){std::string rows=item(u8"版本：1.2.2；进程："+std::to_string(GetCurrentProcessId()),0)+item(u8"当前 DLL："+ownPath.u8string(),0);auto others=relatedModules();
  if(audit)note("Runtime audit pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string()+" related_modules="+std::to_string(others.size()));
  for(auto& path:others){rows+=item(u8"其他歌词模块："+path,0);if(audit)note("Other lyric module: "+path);}
  if(others.empty())rows+=item(u8"当前进程未发现其他相关模块（Host 需另查）",0);
  auto music=std::atomic_load(&snapshot);rows+=item(std::string(u8"播放器：")+(music->connected?(music->playing?u8"播放中":u8"暂停/停止"):u8"未连接")+u8"；会话 "+std::to_string(music->generation)+u8"；歌词 "+std::to_string(music->timeline.size()),0);
- return page(u8"L4D2DangoMusic 1.2.1 · 诊断",rows+item(u8"返回主菜单",0));}
+ return page(u8"L4D2DangoMusic 1.2.2 · 诊断",rows+item(u8"返回主菜单",0));}
 #else
-const char* diagnosticMenu(bool=true){return page(u8"版本与路径",item("L4D2DangoMusic 1.2.1",0)+item(ownPath.u8string(),0));}
+const char* diagnosticMenu(bool=true){return page(u8"版本与路径",item("L4D2DangoMusic 1.2.2",0)+item(ownPath.u8string(),0));}
 #endif
 void changeSettings(const Config& next,bool forceSourceRevision=false){auto published=next;if(!next.sync.enabled||!next.sync.discover)source_roster::enabled=false;auto previous=std::atomic_load(&settings);published.playbackSourceRevision=previous->playbackSourceRevision+((forceSourceRevision||previous->musicSource!=next.musicSource||previous->demo!=next.demo)?1:0);source_walls::configure(published);std::atomic_store(&settings,std::make_shared<const Config>(published));note("Settings applied enabled="+std::to_string(next.enabled)+" preset="+std::to_string(next.presetId)+" preview="+std::to_string(positionPreview.load()));}
 std::string on(bool v){return v?u8"开":u8"关";}
@@ -1303,8 +1483,8 @@ std::string aimedAutoKey(){auto f=std::atomic_load(&source_entities::snapshot);a
 std::string autoGroupState(const Config& c,int group=-1){auto state=autofollow::counts(autoTypes,c.autoFollow,group);return state.first==0?(group<0&&!c.autoFollow.rules.empty()?u8"部分开启":u8"关闭"):state.first==state.second?u8"开启":u8"部分开启";}
 const char* visualMenu(const Config& c){return page(u8"彩色、混色与渐变",item(menus::value(u8"着色方式",chroma::name(c.colorEffect)),891)+item(u8"新增视觉配色预设",892)+item(menus::value(u8"混色强度",positionValue(c.colorAmount)),0)+item(u8"强度 -0.1",120010)+item(u8"强度 +0.1",120011)+item(menus::value(u8"流动速度",positionValue(c.colorSpeed)),0)+item(u8"速度 -0.1",120012)+item(u8"速度 +0.1",120013)+item(u8"示例预览（第二色使用光晕颜色）",27));}
 const char* automaticMenu(const Config& c){autofollow::discover(autoTypes,*std::atomic_load(&source_entities::snapshot),c.autoFollow);return page(u8"自动追踪 · 保存后跨游戏保留",item(menus::value(u8"自动追踪",on(c.autoFollow.enabled)),110000)+item(menus::value(u8"全部类型一键开关",autoGroupState(c)),110001)+item(u8"特感与 Boss",871)+item(u8"队友与角色",872)+item(u8"武器与物品",873)+item(u8"其他实体",874)+item(u8"瞄准识别并设置此类型",875)+item(menus::value(u8"搜索范围",positionValue(c.autoFollow.range)),5430));}
-const char* automaticAimMenu(const Config& c){auto key=aimedAutoKey();std::string label=key.empty()?u8"尚未识别，请对准目标稍等":key;for(const auto& type:autoTypes)if(type.key==key){label=type.label;break;}hud::Document doc{u8"准星类型 · "+label,{{u8"开启此类型（并开启自动追踪）",key.empty()?0u:110005u},{u8"关闭此类型",key.empty()?0u:110006u},{u8"搜索范围 -100",110003},{u8"搜索范围 +100",110004}}};doc.note=menus::value(u8"已选规则",on(!key.empty()&&autoRule(c.autoFollow,key)))+u8" · 搜索范围 "+positionValue(c.autoFollow.range);return menuPage(doc);}
-const char* automaticCategoryMenu(const Config& c,int group){auto f=std::atomic_load(&source_entities::snapshot);autofollow::discover(autoTypes,*f,c.autoFollow);const char* names[]={u8"特殊感染者",u8"队友与角色",u8"武器与物品",u8"其他实体"};std::string rows=item(menus::value(u8"一键开关",autoGroupState(c,group)),autofollow::counts(autoTypes,c.autoFollow,group).second?110030+group:0);for(size_t i=0;i<autoTypes.size();++i)if(autoTypes[i].group==group)rows+=item(menus::value(autoTypes[i].label,on(autoRule(c.autoFollow,autoTypes[i].key))),100000+i);return page(names[group],rows,1);}
+const char* automaticAimMenu(const Config& c){auto key=aimedAutoKey();std::string label=key.empty()?u8"尚未识别，请对准目标稍等":key;for(const auto& type:autoTypes)if(type.key==key){label=type.label;break;}hud::Document doc{u8"准星类型 · "+label,{{u8"开启此类型（并开启自动追踪）",key.empty()?0u:110005u,true},{u8"关闭此类型",key.empty()?0u:110006u,true},{u8"搜索范围 -100",110003},{u8"搜索范围 +100",110004}}};doc.note=menus::value(u8"已选规则",on(!key.empty()&&autoRule(c.autoFollow,key)))+u8" · 搜索范围 "+positionValue(c.autoFollow.range);return menuPage(doc);}
+const char* automaticCategoryMenu(const Config& c,int group){auto f=std::atomic_load(&source_entities::snapshot);autofollow::discover(autoTypes,*f,c.autoFollow);const char* names[]={u8"特殊感染者",u8"队友与角色",u8"武器与物品",u8"其他实体"};std::string rows=item(menus::value(u8"一键开关",autoGroupState(c,group)),autofollow::counts(autoTypes,c.autoFollow,group).second?110030+group:0,true);for(size_t i=0;i<autoTypes.size();++i)if(autoTypes[i].group==group)rows+=item(menus::value(autoTypes[i].label,on(autoRule(c.autoFollow,autoTypes[i].key))),100000+i);return page(names[group],rows,1);}
 void followAction(uintptr_t id){auto next=*std::atomic_load(&followSettings);followNotice.clear();followNoticeUntil=uint64_t(now())+2000;
  if(id==820)next.enabled=!next.enabled;
  else if(id==823)next.sample=!next.sample;
@@ -1323,9 +1503,9 @@ std::string wallPreviewRows(){return item(u8"保存设置并结束预览",2098)+
 const char* wallLayoutMenu(){return page(u8"挂画文字布局 · 固定预览",item(u8"歌名",721)+item(u8"作者",722)+item(u8"歌词（原文与翻译）",723)+item(u8"重置全部挂画文字位置",724)+wallPreviewRows());}
 const char* wallComponentMenu(const Config& c,int i){auto p=wallComponent(c.wallLayout,i);return page((i==0?std::string(u8"歌名"):i==1?std::string(u8"作者"):std::string(u8"歌词（原文与翻译）"))+u8" · 挂画位置",item(menus::value(u8"左右",positionValue(p.x,true)),730+i*4)+item(menus::value(u8"高度（距上边缘）",positionValue(p.y,true)),731+i*4)+item(menus::value(u8"大小",positionValue(p.size)+"x"),732+i*4)+item(menus::value(u8"离表面距离",positionValue(p.depth)),733+i*4)+item(u8"重置此组件",750+i)+wallPreviewRows());}
 const char* wallAxisMenu(const Config& c,int i,int axis){auto p=wallComponent(c.wallLayout,i);const char* names[]={u8"左右",u8"高度",u8"大小",u8"离表面距离"};const char* choices[][5]={{u8"向左 5%",u8"向左 1%",u8"向右 1%",u8"向右 5%",u8"恢复默认"},{u8"向上 5%",u8"向上 1%",u8"向下 1%",u8"向下 5%",u8"恢复默认"},{"-0.25x","-0.05x","+0.05x","+0.25x",u8"恢复默认"},{"-0.5","-0.05","+0.05","+0.5",u8"恢复默认"}};std::string rows;for(int n=0;n<5;++n)rows+=item(choices[axis][n],40000+i*1000+axis*100+n);return page(std::string(names[axis])+" · "+positionValue(wallAxis(p,axis),axis<2),rows+wallPreviewRows());}
-catalog::State menuCatalogState(const Config& c){catalog::State state;state.scope=presetScope;auto music=std::atomic_load(&snapshot);auto sync=std::atomic_load(&syncStatus);auto wall=std::atomic_load(&source_walls::snapshot);state.song=music->title;state.artist=music->artist;state.source=sync->activeSource;state.status=music->message;state.sourceLX=sync->lxActive&&sync->sourceRevision==c.playbackSourceRevision&&!c.demo&&c.musicSource<=1;state.wallStatus=wall->message;state.manualEnabled=std::atomic_load(&followSettings)->enabled;
+catalog::State menuCatalogState(const Config& c){catalog::State state;state.scope=presetScope;state.worldFollowStatus=worldFollowStatus(c);auto music=std::atomic_load(&snapshot);auto sync=std::atomic_load(&syncStatus);auto wall=std::atomic_load(&source_walls::snapshot);state.song=music->title;state.artist=music->artist;state.source=sync->activeSource;state.status=music->message;state.sourceLX=sync->lxActive&&sync->sourceRevision==c.playbackSourceRevision&&!c.demo&&c.musicSource<=1;state.wallStatus=wall->message;state.manualEnabled=std::atomic_load(&followSettings)->enabled;
  auto position=music->at(now());auto at=position<0?-1:indexAt(music->timeline,lyricPosition(position,c.demo?0:c.offset));if(at>=0&&size_t(at)<music->timeline.size()){const auto& line=music->timeline[size_t(at)];auto next=size_t(at+1)<music->timeline.size()?music->timeline[size_t(at+1)].start:line.start+5000;state.wordTiming=peak::Animation(line,next).hasWordTiming;}return state;}
-void selectPreviewPage(uintptr_t id){worldFollowPreview=id>=5250&&id<=5254;bool effect=id==5060||id==27;positionPreview=effect||navigation::ordinaryPreview(id);positionPreviewMotion=effect;wallPositionPreview=navigation::wallPreview(id);followPositionPreview=navigation::followPreview(id);}
+void selectPreviewPage(uintptr_t id){fontPreview=fontmenu::page(id);worldFollowPreview=id>=5250&&id<=5254;bool effect=id==5060||id==27;positionPreview=effect||navigation::ordinaryPreview(id);positionPreviewMotion=effect;wallPositionPreview=navigation::wallPreview(id);followPositionPreview=navigation::followPreview(id);}
 void restoreAllState(const Config& current){
  stopExternalCameraTest();
  auto next=reset::all(current);auto revision=current.playbackSourceRevision+1;resetDisplayRevision=revision;syncResetRequested=true;source_roster::enabled=false;syncRequests.drain();
@@ -1333,7 +1513,58 @@ void restoreAllState(const Config& current){
  source_entities::browseRequested=false;source_entities::autoRequested=false;source_entities::enabled=false;source_entities::dumpRequested=false;source_entities::resetRequested=true;
  std::atomic_store(&source_entities::automaticRequest,std::make_shared<const inventory::FollowRequest>());setFollow(follow::Settings{});source_walls::clearRequested=true;source_walls::placeAt=0;source_walls::submit(wallscene::Ticket{});
  changeSettings(next,true);nativeHud.loadAppearance(next.hud);displayResetRequested=true;presetScope=0;nativeHud.requestRoot();wake.notify_all();}
+std::vector<fontcatalog::Choice> systemFontChoices,privateFontChoices;
+bool systemFontsScanned=false,privateFontsScanned=false;
 const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr_t>(argument);std::lock_guard<std::mutex> lock(settingsMutex);auto c=*std::atomic_load(&settings);wallPositionPreview=false;
+ if(id==5070){
+  const auto resolved=std::atomic_load(&fontResolution);
+  const bool pending=resolved->requested!=c.lyricFont||(!resolved->fallback&&resolved->actual.empty());
+  std::string status=(pending||fontReloadRequested.load())?u8"等待字体加载":(resolved->fallback?(resolved->actual.empty()?u8"加载失败 · 无可用字体":u8"加载失败 · 已回退 "):u8"实际字体 · ")+resolved->actual;
+  hud::Document doc{u8"歌词字体 · 全局",{
+   {menus::value(u8"当前字体",c.lyricFont.face),0},
+   {u8"选择系统字体",5071},{u8"选择自定义字体文件",5072},
+   {menus::value(u8"字重",std::to_string(c.lyricFont.weight)),71000},
+   {menus::value(u8"斜体",on(c.lyricFont.italic)),71001},
+   {u8"字距 -1 · "+std::to_string(c.lyricFont.spacing),71002},
+   {u8"字距 +1",71003},{u8"刷新字体列表",71004},{u8"恢复默认字体",71005}}};
+  doc.note=status+u8"；原文、翻译、歌名、作者共用；返回主菜单保存。";return menuPage(doc);
+ }
+ if(id==5071){
+  hud::Document doc{u8"系统字体 · 分类选择",{{u8"常用字体",5073},{u8"A - F",5074},{u8"G - L",5075},{u8"M - R",5076},{u8"S - Z",5077},{u8"其他语言及符号",5078},{u8"全部字体",5079}}};
+  doc.note=u8"选择分类后浏览；[- / =] 翻页。";return menuPage(doc);
+ }
+ if(id==5072||fontmenu::groupPage(id)){
+  auto& choices=id==5072?privateFontChoices:systemFontChoices;
+  auto& scanned=id==5072?privateFontsScanned:systemFontsScanned;
+  if(!scanned){try{choices=id==5072?fontcatalog::privateFonts(directory/L"fonts"):fontcatalog::systemFonts();}catch(const std::exception&){choices.clear();}scanned=true;}
+  hud::Document doc{id==5072?u8"自定义字体":u8"系统字体",{}};
+  uintptr_t base=id==5072?73000:72000;size_t count=0;
+  for(size_t i=0;i<choices.size();++i){
+   const auto& choice=choices[i];if(id!=5072&&!fontmenu::matches(id,choice.face))continue;
+   std::string label=(c.lyricFont.face==choice.face&&c.lyricFont.file==choice.file?"[*] ":"")+choice.face;
+   if(!choice.file.empty())label+=" / "+choice.file;
+   doc.rows.push_back({fontmenu::shortLabel(label),base+i});++count;
+  }
+  doc.note=u8"当前： "+fontmenu::shortLabel(c.lyricFont.face)+u8" · "+std::to_string(count)+u8" 项；选择即预览";
+  if(id==5072)doc.note+=u8"；可信字体放入 fonts 目录";
+  const auto resolved=std::atomic_load(&fontResolution);if(resolved->requested==c.lyricFont&&resolved->fallback)doc.note+=u8"；加载失败，已回退";
+  if(doc.rows.empty())doc.rows.push_back({u8"未发现可用字体",0});
+  return menuPage(doc);
+ }
+ if((id>=72000&&id<72512)||(id>=73000&&id<73512)){
+  const auto& choices=id<73000?systemFontChoices:privateFontChoices;size_t index=size_t(id-(id<73000?72000:73000));
+  if(index<choices.size()){auto previous=c.lyricFont;c.lyricFont.face=choices[index].face;c.lyricFont.file=choices[index].file;if(previous!=c.lyricFont)changeSettings(c);else {auto resolved=std::atomic_load(&fontResolution);if(resolved->fallback)fontReloadRequested=true;}}
+  return nullptr;
+ }
+ if(id>=71000&&id<=71005){
+  switch(id){case 71000:c.lyricFont.weight=c.lyricFont.weight>=900?100:std::min(900,c.lyricFont.weight+100);break;
+  case 71001:c.lyricFont.italic=!c.lyricFont.italic;break;
+  case 71002:c.lyricFont.spacing=std::max(-8,c.lyricFont.spacing-1);break;
+  case 71003:c.lyricFont.spacing=std::min(24,c.lyricFont.spacing+1);break;
+  case 71004:systemFontsScanned=privateFontsScanned=false;systemFontChoices.clear();privateFontChoices.clear();if(!c.lyricFont.file.empty()||std::atomic_load(&fontResolution)->fallback)fontReloadRequested=true;return nullptr;
+  case 71005:c.lyricFont={};break;}
+  if(c.lyricFont!=std::atomic_load(&settings)->lyricFont)changeSettings(c);return nullptr;
+ }
  if(id==9751){
   c.cinematicEnabled=!c.cinematicEnabled;changeSettings(c);
   if(c.cinematicEnabled)startExternalCameraTest();else stopExternalCameraTest();
@@ -1395,6 +1626,7 @@ const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr
  if(id>=5260&&id<=5279){unsigned axis=unsigned(id-5260)/5,choice=unsigned(id-5260)%5;float* values[]={&c.worldFollowHeight,&c.worldFollowX,&c.worldFollowSpacing,&c.worldFollowSize};const float defaults[]={-12,0,.37f,1},lo[]={-100,-120,.10f,.4f},hi[]={100,120,.75f,2},fine[]={2,2,.02f,.05f},coarse[]={10,10,.10f,.25f};auto& v=*values[axis];v=choice==4?defaults[axis]:std::clamp(v+(choice==0?-coarse[axis]:choice==1?-fine[axis]:choice==2?fine[axis]:coarse[axis]),lo[axis],hi[axis]);changeSettings(c);worldFollowPreview=true;return nullptr;}
  if(id==5280){c.worldFollowHeight=-12;c.worldFollowX=0;c.worldFollowSpacing=.37f;c.worldFollowSize=1;changeSettings(c);worldFollowPreview=true;return nullptr;}
  if(id>=5241&&id<=5246){switch(id){case 5241:c.worldFollow=!c.worldFollow;break;case 5242:c.worldFollowLayout=(c.worldFollowLayout+1)%3;break;case 5243:c.worldFollowOcclusion=!c.worldFollowOcclusion;break;case 5244:c.worldFollowFallback=!c.worldFollowFallback;break;case 5245:c.worldFollowDistance=c.worldFollowDistance>=600?100:std::min(600.f,c.worldFollowDistance+50);break;case 5246:c.worldFollowMs=c.worldFollowMs>=1000?100:std::min(1000,c.worldFollowMs+100);break;}changeSettings(c);return nullptr;}
+ if(id==5248){c.worldFollowNoDepthFallback=!c.worldFollowNoDepthFallback;changeSettings(c);return nullptr;}
  if(id==5247){c.worldFollowTilt=c.worldFollowTilt>=35?0:std::min(35.f,c.worldFollowTilt+5);changeSettings(c);return nullptr;}
  if(auto document=catalog::page(id,c,menuCatalogState(c))){selectPreviewPage(id);return menuPage(*document);}
  if(id==2003){selectPreviewPage(id);hud::Document doc{u8"歌词位置数量",{}};for(unsigned i=1;i<=MaxLyricSlots;++i)doc.rows.push_back({std::to_string(i)+u8" 个位置",2200+i});return menuPage(doc);}
@@ -1520,7 +1752,7 @@ const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr
  #endif
  if(id==9602){auto result=std::atomic_load(&syncStatus);bool lx=result->lxActive&&result->sourceRevision==c.playbackSourceRevision&&!c.demo&&c.musicSource<=1;bool active=c.sync.enabled&&lx;bool retry=active&&c.sync.apply&&c.sync.autoSearch&&result->role=="Follower"&&result->host;
  auto state=[&](bool value){return active?on(value):std::string(u8"已停用");};return page(u8"一起听 · 仅 LX · 当前 "+result->activeSource,
- item(menus::value(u8"一起听总开关",on(c.sync.enabled))+(!lx?u8"（当前来源不可参与）":""),(lx||c.sync.enabled)?9630:0)+item(menus::value(u8"自动发现同局玩家",state(c.sync.discover)),active?9634:0)+item(menus::value(u8"自动搜索与切歌",state(c.sync.autoSearch)),active?9635:0)+item(menus::value(u8"应用房主进度",state(c.sync.apply)),active?9631:0)+item(u8"我来当房主（后声明覆盖）",active?9633:0)+item(u8"同局玩家名单",9650)+item(menus::value(u8"漂移阈值",std::to_string(c.sync.threshold)+"ms"),active?9632:0)+item(u8"重新搜索房主歌曲（需跟随、搜索与进度应用）",retry?9637:0)+item(active?u8"状态："+result->role+" / "+result->progress:u8"状态：未启动插件联机链路，不查询玩家",0));}
+ item(menus::value(u8"一起听总开关",on(c.sync.enabled))+(!lx?u8"（当前来源不可参与）":""),(lx||c.sync.enabled)?9630:0,true)+item(menus::value(u8"自动发现同局玩家",state(c.sync.discover)),active?9634:0,true)+item(menus::value(u8"自动搜索与切歌",state(c.sync.autoSearch)),active?9635:0,true)+item(menus::value(u8"应用房主进度",state(c.sync.apply)),active?9631:0,true)+item(u8"我来当房主（后声明覆盖）",active?9633:0,true)+item(u8"同局玩家名单",9650)+item(menus::value(u8"漂移阈值",std::to_string(c.sync.threshold)+"ms"),active?9632:0,true)+item(u8"重新搜索房主歌曲（需跟随、搜索与进度应用）",retry?9637:0,true)+item(active?u8"状态："+result->role+" / "+result->progress:u8"状态：未启动插件联机链路，不查询玩家",0));}
  if(id==9650){auto result=std::atomic_load(&syncStatus);bool active=c.sync.enabled&&c.sync.discover&&result->lxActive&&result->sourceRevision==c.playbackSourceRevision&&!c.demo&&c.musicSource<=1;if(!active)return page(u8"同局玩家名单 · 未查询",item(u8"一起听或自动发现已停用；此页面不触发 Steam/P2P",0));std::string rows=item(u8"重新探测未响应玩家",9636)+item(u8"本机："+(result->identity?std::to_string(result->identity):u8"等待绑定"),0);for(auto& player:result->members)rows+=item(player,0);rows+=item(u8"发现状态："+result->roster,0)+item(u8"房主："+std::to_string(result->host),0)+item(u8"通信："+result->network,0);return page(u8"同局玩家（最多三人）",rows);}
 
  #if DANGO_DIAGNOSTICS
@@ -1587,6 +1819,9 @@ const char* menuAction(void* argument){
  if(!hud::opensChild(id)&&id){auto c=*std::atomic_load(&settings);std::string text=u8"设置已实时应用";
  auto status=[&](const char* label,bool value){text=std::string(label)+(value?u8"：已开启":u8"：已关闭");};
  switch(id){case 847:case 820:case 821:case 822:case 823:case 824:case 825:case 826:case 827:case 828:case 829:case 830:case 831:case 832:case 833:case 840:case 841:case 842:case 843:case 844:case 845:case 846:text=followNotice.empty()?u8"实体跟随设置已应用":followNotice;break;case 801:status(u8"实体诊断采集",source_entities::enabled.load());break;case 802:text=u8"已请求后台导出当前实体快照";break;case 1:status(u8"歌词显示",c.enabled);break;case 2:status(u8"翻译",c.translation);break;case 3:status(u8"抖动",c.wiggle);break;case 4:status(u8"弹跳",c.pop);break;case 5:status(u8"歌名",c.showTitle);break;case 6:status(u8"作者",c.showArtist);break;case 7:status(u8"世界歌词",c.worldLyrics);break;case 8:status(u8"柔光",c.glow);break;case 9:status(u8"靠近后退（悬浮世界歌词）",c.keepAway);break;case 28:status(u8"按演唱进度显字",c.progressiveReveal);break;case 29:status(u8"沿用可见锚点",c.reuseVisibleAnchor);break;case 32:text=c.fallbackReveal?u8"无逐字时间轴：估算渐显":u8"无逐字时间轴：整句显示";break;case 18:case 2098:text=u8"已提交保存设置";break;case 2099:text=u8"已结束位置预览";break;case 700:status(u8"场景挂画",c.wallEnabled);break;case 702:text=c.wallLiveLyrics?u8"挂画内容：歌词轮换":u8"挂画内容：固定示例";break;case 703:status(u8"挂画背景",c.wallBackdrop);break;case 705:status(u8"挂画调试标识",c.wallDebug);break;case 709:text=c.wallAutomatic?u8"自动寻找墙面":u8"手动挂画轮换";break;case 710:status(u8"新句无墙面时固定世界歌词",c.wallFallback);break;case 704:text=u8"已请求清空挂画，下一句重新寻找墙面";break;default:break;}
+ if(id==71004)text=u8"字体列表已刷新";
+ if(id==71005)text=u8"已恢复默认字体";
+ if((id>=72000&&id<72512)||(id>=73000&&id<73512))text=u8"已选择字体： "+c.lyricFont.face;
  if(id==9751)text=externalCameraTest.load()?u8"运镜已启动，关闭菜单后等待接管":u8"运镜已关闭";
  if(id==9756)text=c.cinematicKeepFreeCamera?u8"接管后保留自由相机":u8"接管后恢复原生视角";
  if(id==9752)text=c.cinematicLyrics?u8"歌词联动已开启":u8"歌词联动已关闭";
@@ -1631,12 +1866,12 @@ std::string buildNativeMenu(uintptr_t id){
  auto result=menuActionImpl(reinterpret_cast<void*>(id));return result?result:std::string{};
 }
 void activateNativeMenu(uintptr_t id){menuAction(reinterpret_cast<void*>(id));}
-void closeNativeMenu(){worldFollowPreview=false;followPositionPreview=false;positionPreview=false;positionPreviewMotion=false;wallPositionPreview=false;source_entities::browseRequested=false;}
+void closeNativeMenu(){fontPreview=false;worldFollowPreview=false;followPositionPreview=false;positionPreview=false;positionPreviewMotion=false;wallPositionPreview=false;source_entities::browseRequested=false;}
 void updateHudAppearance(const hud::Appearance& appearance){std::lock_guard<std::mutex> lock(settingsMutex);auto c=*std::atomic_load(&settings);c.hud=appearance;changeSettings(c);}
 std::string nativeMenuNotice(){auto notice=std::atomic_load(&menuNotice);auto tick=uint64_t(now());return tick>=notice->tick&&tick-notice->tick<2000?notice->text:std::string{};}
 const char* openNativeMenu(void*){lifetime::Guard guard;if(!guard)return nullptr;nativeHud.open();return nullptr;}
 const char* nativeEntryMenu(){static std::string entry;char callback[32];std::snprintf(callback,sizeof(callback),"0x%lx",static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&openNativeMenu)));entry="\"L4D2DangoMusic\" { \"打开歌词控制面板\" { \"callback\" \""+std::string(callback)+"\" \"user_data\" \"0x0\" } }";return entry.c_str();}
-const char* rootMenu(bool title){if(!title)worldFollowPreview=false;if(title)return "L4D2DangoMusic 1.2.1";positionPreview=false;positionPreviewMotion=false;wallPositionPreview=false;auto c=*std::atomic_load(&settings);auto saved=std::atomic_load(&savedSettings);auto state=saveState.load();bool saving=state==1||bool(std::atomic_load(&pendingSave));return menuPage(catalog::root(c,menus::saveLabel(c,saved?*saved:Config{},saving,state<0,bool(saved)),(std::atomic_load(&followSettings)->enabled||c.autoFollow.enabled)));}
+const char* rootMenu(bool title){if(!title)worldFollowPreview=false;if(title)return "L4D2DangoMusic 1.2.2";positionPreview=false;positionPreviewMotion=false;wallPositionPreview=false;auto c=*std::atomic_load(&settings);auto saved=std::atomic_load(&savedSettings);auto state=saveState.load();bool saving=state==1||bool(std::atomic_load(&pendingSave));return menuPage(catalog::root(c,menus::saveLabel(c,saved?*saved:Config{},saving,state<0,bool(saved)),(std::atomic_load(&followSettings)->enabled||c.autoFollow.enabled)));}
 
 // One session; explicit camera OFF ends it. Permission OFF instead waits
 // for reauthorization, then a fresh session starts. No stale poses survive.
@@ -2043,15 +2278,15 @@ class LyricsPlugin final:public IL4NPlugin {
  bool started=false,attempted=false,duplicate=false;std::atomic<bool> stopStarted{false};HANDLE renderOwner=nullptr;
 public:
  const char* GetName()override{return "L4D2DangoMusic";}
- const char* GetVersion()override{return "1.2.1";}
- const char* RequestHudMenu(bool title)override{lifetime::Guard guard;if(!guard)return nullptr;start();if(duplicate){if(title)return u8"L4D2DangoMusic 1.2.1 · 重复副本已阻止";return page(u8"重复副本未启用绘制",item(u8"查看实际 DLL 路径与其他模块",24));}if(title)return "L4D2DangoMusic 1.2.1";nativeHud.open();return nativeEntryMenu();}
+ const char* GetVersion()override{return "1.2.2";}
+ const char* RequestHudMenu(bool title)override{lifetime::Guard guard;if(!guard)return nullptr;start();if(duplicate){if(title)return u8"L4D2DangoMusic 1.2.2 · 重复副本已阻止";return page(u8"重复副本未启用绘制",item(u8"查看实际 DLL 路径与其他模块",24));}if(title)return "L4D2DangoMusic 1.2.2";nativeHud.open();return nativeEntryMenu();}
  void start(){if(attempted||lifetime::closing.load())return;attempted=true;GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<const wchar_t*>(&fileLog),&ownModule);wchar_t path[32768]{};if(!GetModuleFileNameW(ownModule,path,32768))return;ownPath=path;pluginDirectory=ownPath.parent_path();logger=fileLog;nativeHud.configure(buildNativeMenu,activateNativeMenu,closeNativeMenu,nativeMenuNotice,note,updateHudAppearance);
  std::wstring ownerName=L"Local\\L4D2DangoMusic-render-"+std::to_wstring(GetCurrentProcessId());SetLastError(ERROR_SUCCESS);renderOwner=CreateMutexW(nullptr,FALSE,ownerName.c_str());DWORD ownerError=GetLastError();
  if(!renderOwner||ownerError==ERROR_ALREADY_EXISTS){duplicate=true;if(renderOwner)CloseHandle(renderOwner);renderOwner=nullptr;note("Duplicate renderer blocked pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());return;}
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
- note("Build flavor: v1.2.1 ABCD active");
- note("WorldFollow v1.2.1: main-scene rendering with existing glyph atlas; compatibility fallback enabled");
+ note("Build flavor: v1.2.2 ABCD active");
+ note("WorldFollow v1.2.2: main-scene rendering with existing glyph atlas; compatibility fallback enabled");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif
