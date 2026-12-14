@@ -12,12 +12,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Native regression suite
-        run: bash scripts/test.sh
+      - name: Native regression suite and release documentation audit
+        run: |
+          bash scripts/test.sh
+          python3 scripts/check_release_readiness.py
       - name: Install x86 Windows toolchain
         run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-i686-posix
-      - name: Build plugin
-        run: DANGO_CXX=i686-w64-mingw32-g++-posix DANGO_PLUGIN_ONLY=1 bash scripts/build-mingw.sh
+      - name: Build full release-equivalent Windows x86 targets
+        run: DANGO_CXX=i686-w64-mingw32-g++-posix bash scripts/build-mingw.sh
       - name: Package v1.2.2 install ZIP and SHA256
         run: python3 scripts/package.py
       - name: Verify release candidate ZIP manifest
