@@ -1,4 +1,4 @@
-# Custom lyric fonts — initial development milestone
+# Custom lyric fonts — v1.2.2 integrated candidate
 
 This branch implements a single global lyric font using the existing GDI rasterizer and D3D9 renderer. Original lyrics, translation, title and artist share the selected font. Menu fonts are unchanged.
 
