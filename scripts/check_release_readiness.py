@@ -33,7 +33,10 @@ expect("README.md", [
     ("custom TTC", ".ttc" in main),
     ("config backup", "config.json" in main),
     ("install path", "bin/neko/plugins/L4D2DangoMusic.dll" in main),
-    ("the unreleased build not presented as published", "v1.2.2 尚未创建" in main),
+    ("v1.2.2 stable title", "> 当前稳定版：[v1.2.2]" in main),
+    ("v1.2.2 published release URL", "releases/tag/v1.2.2" in main),
+    ("v1.2.2 installer URL", "releases/download/v1.2.2/L4D2DangoMusic-1.2.2-l4n.zip" in main),
+    ("not still pending", "v1.2.2 尚未创建" not in main and "v1.2.2 目前仅提供候选" not in main),
     ("VAC disclosure", "VAC" in main),
 ])
 expect("installer README", [
