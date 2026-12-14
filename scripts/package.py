@@ -27,6 +27,8 @@ def main():
         raise RuntimeError('Missing production build marker')
     if b'Build flavor: v1.2.2 ABCD active' not in blob or b'Native shadow tick:' in blob:
         raise RuntimeError('Expected the integrated ABCD build, not a shadow or baseline DLL')
+    if b'L4D2DangoMusic 1.2.2 [' not in blob or b'L4D2DangoMusic 1.2.1 [' in blob:
+        raise RuntimeError('Stale runtime log prefix: expected v1.2.2')
     if not args.variant:
         required = (
             b'WorldFollow v1.2.2: main-scene rendering with existing glyph atlas',
