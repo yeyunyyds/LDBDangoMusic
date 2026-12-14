@@ -1,7 +1,7 @@
 # L4D2DangoMusic
 
-> 当前稳定版：[v1.2.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.1)。本版修复世界跟随歌词在特定视角下意外消失的问题，并改善渲染时序的稳定性；见 [v1.2.1 更新说明](docs/releases/v1.2.1.md) 与 [菜单使用说明](docs/menu-navigation-preview.md)。
-> **v1.2.2 已完成代码整合、正在发布前验收（尚未发布）**：包含世界跟随歌词四级兼容回退、原生菜单编号/分页修复、歌词自定义字体；见 [v1.2.2 更新说明](docs/releases/v1.2.2.md) 与 [候选构建工作流](https://github.com/yeyunyyds/LDBDangoMusic/actions/workflows/compat-validation.yml)。当前公开正式版仍为 v1.2.1；v1.2.2 尚未创建发布标签或 GitHub Release，实际深度异常仍需原故障环境复验。
+> 当前稳定版：[v1.2.2](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.2)。本版整合世界跟随歌词兼容回退、原生菜单修复及自定义字体；见 [v1.2.2 更新说明](docs/releases/v1.2.2.md) 与 [菜单使用说明](docs/menu-navigation-preview.md)。
+> **v1.2.2 更新重点**：四级世界歌词兼容回退、不会占用操作编号的菜单说明、自定义 Windows 系统字体及 TTF/OTF/TTC 私人字体。已完成自动化回归和本机基础验证；原反馈者的深度异常是否彻底缓解仍需原环境复验。
 
 为《求生之路 2》（Left 4 Dead 2）提供音乐歌词显示的 L4N 插件。通过兼容 LX / BLF 的本地音乐 API 获取播放进度和歌词，在游戏中呈现带逐字动画的歌词，并支持世界空间定位、歌名与作者显示以及游戏内调节。
 
@@ -55,9 +55,9 @@
 
 ## 安装
 
-[下载正式版 v1.2.1](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.2.1/L4D2DangoMusic-1.2.1-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.1)
+[下载正式版 v1.2.2](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.2.2/L4D2DangoMusic-1.2.2-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.2)
 
-> 升级时备份并保留现有 `config.json`，仅替换 DLL。世界跟随歌词默认关闭；如需该功能，在插件菜单中开启。**v1.2.2 目前仅提供候选构建，不要将候选包误认为上面的 v1.2.1 正式版。**
+> 升级时备份并保留现有 `config.json`，仅替换 DLL。世界跟随歌词默认关闭；如需该功能，在插件菜单中开启。自定义字体文件不会包含在发行包中，升级时保留 `fonts/` 目录。
 
 安装压缩包内仅包含 **bin 文件夹和 README.md**，不附带源码、构建工具、测试程序或额外依赖。
 
@@ -76,7 +76,7 @@ bin/neko/plugins/L4D2DangoMusic/fonts/       # v1.2.2 可选：私人字体文�
 
 v1.2.2 可将可信 TTF、OTF 或 TTC 字体文件放入上述 `fonts/` 目录，在 **外观与预设 → 歌词字体 → 选择自定义字体文件** 中选择。系统已安装的字体不必复制。字体族名称需可由 Windows GDI 识别，复杂文字排版和可变字体不保证完整支持；本项目不随安装包分发第三方字体。字体选择需要回主菜单保存，才能跨次启动生效。
 
-当前正式版源码在 [`main` 分支](https://github.com/yeyunyyds/LDBDangoMusic/tree/main)，待发布的 v1.2.2 候选源码在 [`experimental/v1.2.2-compat`](https://github.com/yeyunyyds/LDBDangoMusic/tree/experimental/v1.2.2-compat)；正式下载以 [GitHub Releases](https://github.com/yeyunyyds/LDBDangoMusic/releases) 为准。历史安装镜像可参考 [`zip` 分支](https://github.com/yeyunyyds/LDBDangoMusic/tree/zip)，不保证它与尚未发布的候选版同步。
+正式版源码在 [`main` 分支](https://github.com/yeyunyyds/LDBDangoMusic/tree/main)，正式下载以 [GitHub Releases](https://github.com/yeyunyyds/LDBDangoMusic/releases) 为准。历史安装镜像可参考 [`zip` 分支](https://github.com/yeyunyyds/LDBDangoMusic/tree/zip)；请以 Release 的版本号与 SHA256 为准。
 
 从源码构建的用户仍可使用 `scripts/install.ps1 -GameRoot "游戏根目录"` 安装；运行目录为源码根目录。安装包用户直接复制 `bin` 即可。
 
@@ -205,7 +205,7 @@ bash scripts/build-mingw.sh
 python scripts/package.py
 ```
 
-最小安装包输出到 `build/packages`。包内只包含 `bin/` 与 `README.md`；许可和对应源码链接写入安装说明。发布前须通过 CI 生产版 x86 DLL 编译、ZIP 内容检查和 SHA256 校验，最终包上传至 GitHub Releases；候选包不会自动公开发布。
+最小安装包输出到 `build/packages`。包内只包含 `bin/` 与 `README.md`；许可和对应源码链接写入安装说明。正式发布必须通过 CI 的生产版 x86 DLL 编译、ZIP 内容检查和 SHA256 校验，再上传到 GitHub Releases。
 
 跨平台回归测试和交叉编译不能替代实际 L4N 游戏环境验证。
 
