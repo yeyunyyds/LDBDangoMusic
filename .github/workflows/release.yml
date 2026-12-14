@@ -1,15 +1,15 @@
 name: Publish release
 
+# Production publication is manual-only. Do not publish upon PR merge or tag push.
 on:
-  push:
-    tags:
-      - 'v*'
-      - '!v1.0.3'
-    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to publish (for example v0.9.6)
+        description: Existing main-branch tag to publish (for example v1.2.2)
+        required: true
+        type: string
+      confirmation:
+        description: Type PUBLISH to explicitly make this release public
         required: true
         type: string
 
@@ -18,30 +18,35 @@ permissions:
   actions: read
 
 concurrency:
-  group: release-${{ inputs.tag || (github.ref_name == 'main' && 'v1.2.1') || github.ref_name }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   release:
-    if: github.ref_name != 'main' || github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release L4D2DangoMusic v1.2.1')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.sha }}
+          ref: ${{ inputs.tag }}
           fetch-depth: 0
-      - name: Verify version tag
+      - name: Require explicit approval, pre-existing tag and matching main commit
         env:
-          RELEASE_TAG: ${{ inputs.tag || (github.ref_name == 'main' && 'v1.2.1') || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           python3 - <<'PY'
           import os, runpy, subprocess
+          if os.environ['RELEASE_CONFIRMATION'] != 'PUBLISH':
+              raise SystemExit('Publication requires an explicit PUBLISH confirmation')
           version = runpy.run_path('scripts/package.py')['VERSION']
           tag = os.environ['RELEASE_TAG']
           if tag != 'v' + version:
               raise SystemExit('Release tag does not match package version')
-          if os.environ.get('GITHUB_REF') != 'refs/heads/main' or os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch':
-              subprocess.run(['git', 'rev-parse', '--verify', 'refs/tags/' + tag], check=True)
+          tagged = subprocess.check_output(['git', 'rev-parse', '--verify', 'refs/tags/' + tag + '^{commit}'], text=True).strip()
+          main = subprocess.check_output(['git', 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'], text=True).strip()
+          if tagged != main:
+              raise SystemExit(f'Refusing publish: tag {tag} ({tagged}) does not match main HEAD ({main})')
+          print('Explicit release approval and main-tag identity validated:', tag, tagged)
           PY
       - name: Install Windows x86 compiler
         run: |
@@ -61,7 +66,7 @@ jobs:
           python3 scripts/package.py
       - name: Verify installer and resolve exact release source
         env:
-          RELEASE_TAG: ${{ inputs.tag || (github.ref_name == 'main' && 'v1.2.1') || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           target="$(git rev-parse HEAD)"
@@ -91,7 +96,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.tag || (github.ref_name == 'main' && 'v1.2.1') || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           echo "Publishing $RELEASE_TAG from $RELEASE_SOURCE"
@@ -116,33 +121,10 @@ jobs:
             if [ -n "$tag_sha" ]; then
               gh release create "$RELEASE_TAG" --verify-tag --title "L4D2DangoMusic $RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md" --draft
             else
-              gh release create "$RELEASE_TAG" --target "$RELEASE_SOURCE" --title "L4D2DangoMusic $RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md" --draft
+          gh release create "$RELEASE_TAG" --verify-tag --title "L4D2DangoMusic $RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md" --draft
             fi
           fi
           gh release upload "$RELEASE_TAG" build/packages/*.zip build/packages/*.sha256 --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest
           gh release view "$RELEASE_TAG" --json url,isDraft,tagName,assets
 
-  update-release-notes:
-    if: >-
-      github.event_name == 'push' && github.ref_name == 'main' && startsWith(github.event.head_commit.message, 'docs: update v1.0.1 release notes')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - name: Update published v1.0.1 description only
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          test "$(gh release view v1.0.1 --json isDraft --jq .isDraft)" = "false"
-          gh release edit v1.0.1 --notes-file docs/releases/v1.0.1.md
-          gh release view v1.0.1 --json body --jq .body > /tmp/published-notes.md
-          python3 - <<'PY'
-          from pathlib import Path
-          assert Path('/tmp/published-notes.md').read_text().strip() == Path('docs/releases/v1.0.1.md').read_text().strip()
-          PY
