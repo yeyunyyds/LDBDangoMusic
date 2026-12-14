@@ -102,8 +102,8 @@ jobs:
           echo "Publishing $RELEASE_TAG from $RELEASE_SOURCE"
           remote_tags="$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")"
           tag_sha="$(printf '%s\n' "$remote_tags" | awk -v ref="refs/tags/$RELEASE_TAG" '$2 == ref {base=$1} $2 == ref "^{}" {peeled=$1} END {print (peeled ? peeled : base)}')"
-          if [ -n "$tag_sha" ] && [ "$tag_sha" != "$RELEASE_SOURCE" ]; then
-            echo "::error::Existing tag points to $tag_sha, expected $RELEASE_SOURCE"
+          if [ -z "$tag_sha" ] || [ "$tag_sha" != "$RELEASE_SOURCE" ]; then
+            echo "::error::Pre-existing tag required at exact main commit: got $tag_sha expected $RELEASE_SOURCE"
             exit 1
           fi
           if gh release view "$RELEASE_TAG" --json isDraft,targetCommitish > /tmp/dango-release.json 2>/tmp/dango-release-view.err; then
@@ -118,11 +118,7 @@ jobs:
             fi
           else
             cat /tmp/dango-release-view.err
-            if [ -n "$tag_sha" ]; then
-              gh release create "$RELEASE_TAG" --verify-tag --title "L4D2DangoMusic $RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md" --draft
-            else
-          gh release create "$RELEASE_TAG" --verify-tag --title "L4D2DangoMusic $RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md" --draft
-            fi
+            gh release create "$RELEASE_TAG" --verify-tag --title "L4D2DangoMusic $RELEASE_TAG" --notes-file "docs/releases/$RELEASE_TAG.md" --draft
           fi
           gh release upload "$RELEASE_TAG" build/packages/*.zip build/packages/*.sha256 --clobber
           gh release edit "$RELEASE_TAG" --draft=false --latest
