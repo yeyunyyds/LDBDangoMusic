@@ -3,6 +3,13 @@
 #include <utility>
 using namespace dango::compat;
 int main(){
+ for(bool allow:{true,false}){
+  auto direct=permissions(false,allow,true,true,true);
+  assert(direct.noDepth&&!direct.screen&&!direct.ordinary);
+  auto recovery=permissions(true,allow,true,true,true);
+  assert(recovery.noDepth==allow&&recovery.screen==allow&&recovery.ordinary==allow);
+ }
+
  auto run=[&](bool demand,bool handled,bool submitted,bool wait,bool nd,bool sc,bool ow,
               Submission n,Submission s,Submission w){
   int calls[3]={};

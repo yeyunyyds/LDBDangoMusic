@@ -47,7 +47,7 @@ inline bool visibleComponentAnchor(const GameCameraFrame& camera,Vec3 anchor){
 }
 inline bool reusableComponentAnchor(const GameCameraFrame& camera,Vec3 anchor,Vec3 eye,float baseDistance,float maxFactor){
  float distance=length(anchor-eye),limit=baseDistance*maxFactor;
- return std::isfinite(distance)&&std::isfinite(limit)&&limit>0&&distance<limit&&visibleComponentAnchor(camera,anchor);
+ return std::isfinite(distance)&&std::isfinite(limit)&&limit>0&&distance>=baseDistance*.5f&&distance<limit&&visibleComponentAnchor(camera,anchor);
 }
 struct LyricAnchorSlots {
  std::array<Vec3,MaxLyricSlots> points{};std::array<bool,MaxLyricSlots> valid{};

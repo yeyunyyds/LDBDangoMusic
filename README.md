@@ -1,3 +1,9 @@
+## 1.2.3-rc1 实机候选
+
+世界跟随关闭时退出跟随并清理锚点。关闭真实遮挡直接跟随。开启后仅在允许遮挡回退时尝试无遮挡跟随、可选屏幕、普通世界。普通歌词复用距离下限为设置值的一半。
+
+Present Broker V2 仅配合同代插件，支持单独使用。两个宿主先到先安装，固定转发入口在安装者退出后继续服务其他客户端。纯从端仅包含 vendor/present_broker/client.hpp，使用 l4npresent::Subscriber 和唯一 ID（3 起），在收到设备后接入，E_PENDING 时稍后重试。注销成功前必须保持回调有效。最多 32 个并发注册（含宿主）。
+
 # L4D2DangoMusic
 
 > 当前稳定版：[v1.2.2](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.2)。本版整合世界跟随歌词兼容回退、原生菜单修复及自定义字体；见 [v1.2.2 更新说明](docs/releases/v1.2.2.md) 与 [菜单使用说明](docs/menu-navigation-preview.md)。
@@ -231,7 +237,7 @@ python scripts/package.py
 
 主菜单第 6 项。默认关闭，首次闲置默认 10 秒；新配置默认鸟瞰追踪。支持人物环绕、建筑歌词、场景远景、鸟瞰追踪、墙面运镜，以及可选择参与镜头的混合运镜。修改后通过主菜单第 8 项保存设置。键鼠接管默认返回第一人称，也可选择保留 FreeCamera。
 
-AFK 运镜需要兼容 FreeCamera ABI v4 的 [L4D2Visual](https://github.com/yeyunyyds/L4D2-Visual-Effects) 并主动授权外部接口。配套版本为 [Visual v1.1.0](https://github.com/yeyunyyds/L4D2-Visual-Effects/releases/tag/v1.1.0)。未安装或未授权时不会接管原生相机，普通歌词功能仍可独立使用。搭配支持 Present Broker V1 的 Visual 才会共享 Present 事务；旧版 Visual 仍使用各自的绘制链。
+AFK 运镜需要兼容 FreeCamera ABI v4 的 [L4D2Visual](https://github.com/yeyunyyds/L4D2-Visual-Effects) 并主动授权外部接口。配套版本为 [Visual v1.1.0](https://github.com/yeyunyyds/L4D2-Visual-Effects/releases/tag/v1.1.0)。未安装或未授权时不会接管原生相机，普通歌词功能仍可独立使用。搭配支持 Present Broker V2 的 Visual 才会共享 Present 事务；旧版 Visual 仍使用各自的绘制链。
 
 - **鸟瞰追踪**：根据附近求生者的实际移动方向与特感交战迹象选择观察方向；优先展示前路及交战区域，不要求所有队友始终入镜。使用视锥、世界遮挡、连续性与空间余量评估候选机位，狭窄室内允许降低高度和俯视角度。
 - 鸟瞰镜头以 50 游戏单位/秒缓慢连续跟拍，允许相对距离自然变化；构图明显失衡时才加速追赶。连续快速追赶的选择概率逐次减半；允许短暂遮挡 1.5 秒，优先近距离恢复，严重失联时仅在确认落点安全后切镜。最高两档摄影高度为 480 / 320，并提高 Tank 交战构图权重。其他运镜保留原有恢复目标锁定和短程路径预检。

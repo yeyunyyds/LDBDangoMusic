@@ -1,14 +1,22 @@
 #include <windows.h>
 #include <d3d9.h>
 #include <cstdint>
+#if BROKER_TEST_ID == 3
+#include "present_broker/client.hpp"
+#else
 #include "present_broker/runtime.hpp"
+#endif
 #ifndef BROKER_TEST_ID
 #error BROKER_TEST_ID required
 #endif
 struct FixtureSurface {void** table;int value;LONG references;};
 struct Counters {unsigned created,beforeReset,afterReset,prepared,drawn,finished,outcome;};
 static Counters counters{};
+#if BROKER_TEST_ID == 3
+static l4npresent::Subscriber endpoint;
+#else
 static l4npresent::Endpoint endpoint;
+#endif
 static bool wanted=false,failDraw=false;
 static BOOL WINAPI enter(void*){return TRUE;}
 static void WINAPI leave(void*){}
@@ -25,4 +33,10 @@ extern "C" __declspec(dllexport) HRESULT FixtureConnect(IDirect3DDevice9* d){
 extern "C" __declspec(dllexport) void FixtureSet(BOOL drawWanted,BOOL fail){wanted=drawWanted!=FALSE;failDraw=fail!=FALSE;}
 extern "C" __declspec(dllexport) void FixtureCounts(Counters* c){*c=counters;}
 extern "C" __declspec(dllexport) HRESULT FixtureDisconnect(){return endpoint.disconnect();}
-extern "C" __declspec(dllexport) BOOL FixtureHost(){return endpoint.host?TRUE:FALSE;}
+extern "C" __declspec(dllexport) BOOL FixtureHost(){
+#if BROKER_TEST_ID == 3
+return FALSE;
+#else
+return endpoint.host?TRUE:FALSE;
+#endif
+}

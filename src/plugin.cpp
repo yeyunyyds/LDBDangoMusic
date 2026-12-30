@@ -177,7 +177,7 @@ bool checked(HRESULT hr,unsigned stage,const char* operation){if(SUCCEEDED(hr))r
 void publish(State s){auto old=std::atomic_load(&snapshot);if(old->connected!=s.connected||old->playing!=s.playing||old->generation!=s.generation||old->message!=s.message)note("Player state connected="+std::to_string(s.connected)+" playing="+std::to_string(s.playing)+" generation="+std::to_string(s.generation)+" position_ms="+std::to_string(s.position)+" timeline_lines="+std::to_string(s.timeline.size())+" message="+s.message);std::atomic_store(&snapshot,std::make_shared<const State>(std::move(s)));}
 struct Internet {HINTERNET h; explicit Internet(HINTERNET v):h(v){if(!h)throw std::runtime_error("WinHTTP handle failed");}~Internet(){WinHttpCloseHandle(h);}Internet(const Internet&)=delete;};
 std::string httpGetRaw(const wchar_t* path,size_t limit,unsigned port=0,const wchar_t* headers=nullptr){
- Internet session(WinHttpOpen(L"L4D2DangoMusic/1.2.2",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
+ Internet session(WinHttpOpen(L"L4D2DangoMusic/1.2.3-rc1",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
  WinHttpSetTimeouts(session.h,500,500,500,500);
  Internet connection(WinHttpConnect(session.h,L"127.0.0.1",static_cast<INTERNET_PORT>(port?port:cfg.port),0));
  Internet request(WinHttpOpenRequest(connection.h,L"GET",path,nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,0));
@@ -1092,18 +1092,18 @@ RenderResources renderResources;
 struct DrawGuard {
  IDirect3DDevice9* dev; IDirect3DStateBlock9* block=nullptr;
  IDirect3DSurface9 *target=nullptr,*depth=nullptr;
- IDirect3DSurface9* extra[3]={nullptr,nullptr,nullptr};unsigned extraCount=0;bool captured=false;bool scene=false;
+ IDirect3DSurface9* extra[3]={nullptr,nullptr,nullptr};unsigned extraCount=0;bool captured=false;bool scene=false;bool switchTarget=false;
  HRESULT& restored;D3DVIEWPORT9 viewport{};
  explicit DrawGuard(IDirect3DDevice9* d,HRESULT& status):dev(d),restored(status){}
  void check(HRESULT hr) noexcept{if(FAILED(hr)&&SUCCEEDED(restored))restored=hr;}
  ~DrawGuard(){
   if(scene)check(dev->EndScene());
   if(block&&captured){
-   check(dev->SetDepthStencilSurface(nullptr));
+   if(switchTarget)check(dev->SetDepthStencilSurface(nullptr));
    for(unsigned i=0;i<extraCount;++i)check(dev->SetRenderTarget(i+1,nullptr));
-   check(dev->SetRenderTarget(0,target));
+   if(switchTarget)check(dev->SetRenderTarget(0,target));
    for(unsigned i=0;i<extraCount;++i)check(dev->SetRenderTarget(i+1,extra[i]));
-   check(dev->SetDepthStencilSurface(depth));check(block->Apply());check(dev->SetViewport(&viewport));
+   if(switchTarget)check(dev->SetDepthStencilSurface(depth));check(block->Apply());check(dev->SetViewport(&viewport));
   }
   for(auto* surface:extra)if(surface)surface->Release();if(target)target->Release();if(depth)depth->Release();
  }
@@ -1154,7 +1154,7 @@ bool prepareRender(IDirect3DDevice9* dev,const PresentInfo* present,RenderPlan& 
  auto currentSettings=std::atomic_load(&settings);
  const bool reloadFont=fontReloadRequested.exchange(false);
  if(renderedSettings!=currentSettings||reloadFont){
-  if(renderedSettings!=currentSettings&&(!renderedSettings||cfg.worldFollow!=currentSettings->worldFollow||cfg.worldFollowOcclusion!=currentSettings->worldFollowOcclusion||cfg.worldFollowNoDepthFallback!=currentSettings->worldFollowNoDepthFallback||cfg.worldFollowFallback!=currentSettings->worldFollowFallback))resetFollowRecovery();
+  if(renderedSettings!=currentSettings&&(!renderedSettings||cfg.worldFollow!=currentSettings->worldFollow||cfg.worldFollowOcclusion!=currentSettings->worldFollowOcclusion||cfg.worldFollowNoDepthFallback!=currentSettings->worldFollowNoDepthFallback||cfg.worldFollowFallback!=currentSettings->worldFollowFallback)){resetFollowRecovery();followWorld.reset();anchors.reset();world_follow::handled=false;}
   const bool fontChanged=reloadFont||!renderedSettings||cfg.size!=currentSettings->size||cfg.lyricFont!=currentSettings->lyricFont;
   const bool rasterChanged=fontChanged||cfg.glow!=currentSettings->glow||(cfg.glow&&cfg.glowRadius!=currentSettings->glowRadius);
   cfg=*currentSettings;
@@ -1194,18 +1194,20 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  if(!renderResources.prepare(dev)||!renderResources.block||!checked(renderResources.block->Capture(),0,"CaptureStateBlock"))return S_FALSE;
  block=renderResources.block;
  if(!back||!checked(dev->GetRenderTarget(0,&target),1,"GetRenderTarget")||!target||FAILED(dev->GetViewport(&guard.viewport)))return S_FALSE;
- auto depthResult=dev->GetDepthStencilSurface(&depth);if(FAILED(depthResult)&&depthResult!=D3DERR_NOTFOUND)return S_FALSE;
+ // With the backbuffer already bound, leave its depth attachment untouched.
+ guard.switchTarget=target!=back;
+ if(guard.switchTarget){auto depthResult=dev->GetDepthStencilSurface(&depth);if(FAILED(depthResult)&&depthResult!=D3DERR_NOTFOUND)return S_FALSE;}
  guard.extraCount=std::max(1u,std::min<unsigned>(renderResources.caps.NumSimultaneousRTs,4))-1;
  for(unsigned i=0;i<guard.extraCount;++i){auto hr=dev->GetRenderTarget(i+1,&guard.extra[i]);if(FAILED(hr)&&hr!=D3DERR_NOTFOUND)return S_FALSE;}guard.captured=true;
  // The supplied chain is borrowed. Only GetBackBuffer's returned reference is released.
- if(back){if(FAILED(dev->SetDepthStencilSurface(nullptr)))return E_FAIL;for(unsigned i=0;i<guard.extraCount;++i)if(FAILED(dev->SetRenderTarget(i+1,nullptr)))return E_FAIL;if(!checked(dev->SetRenderTarget(0,back),3,"SetRenderTarget"))return E_FAIL;D3DVIEWPORT9 vp{0,0,desc.Width,desc.Height,0,1};if(!checked(dev->SetViewport(&vp),10,"SetViewport"))return E_FAIL;
+ if(back){if(guard.switchTarget&&FAILED(dev->SetDepthStencilSurface(nullptr)))return E_FAIL;for(unsigned i=0;i<guard.extraCount;++i)if(FAILED(dev->SetRenderTarget(i+1,nullptr)))return E_FAIL;if(guard.switchTarget&&!checked(dev->SetRenderTarget(0,back),3,"SetRenderTarget"))return E_FAIL;D3DVIEWPORT9 vp{0,0,desc.Width,desc.Height,0,1};if(!checked(dev->SetViewport(&vp),10,"SetViewport"))return E_FAIL;
  if(!checked(dev->BeginScene(),4,"BeginScene"))return E_FAIL;{guard.scene=true;
  dev->SetVertexShader(nullptr);dev->SetPixelShader(nullptr);dev->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
  dev->SetRenderState(D3DRS_FILLMODE,D3DFILL_SOLID);dev->SetRenderState(D3DRS_ZENABLE,FALSE);dev->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);dev->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);dev->SetRenderState(D3DRS_LIGHTING,FALSE);dev->SetRenderState(D3DRS_FOGENABLE,FALSE);dev->SetRenderState(D3DRS_STENCILENABLE,FALSE);dev->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);dev->SetRenderState(D3DRS_ALPHATESTENABLE,FALSE);dev->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);dev->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);dev->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);dev->SetRenderState(D3DRS_BLENDOP,D3DBLENDOP_ADD);dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,FALSE);dev->SetRenderState(D3DRS_COLORWRITEENABLE,15);dev->SetRenderState(D3DRS_SRGBWRITEENABLE,FALSE);
  for(auto stage:{D3DTSS_COLOROP,D3DTSS_ALPHAOP})dev->SetTextureStageState(0,stage,D3DTOP_MODULATE);
  dev->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);dev->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);dev->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);dev->SetTextureStageState(0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE);dev->SetTextureStageState(0,D3DTSS_TEXCOORDINDEX,0);dev->SetTextureStageState(0,D3DTSS_TEXTURETRANSFORMFLAGS,D3DTTFF_DISABLE);dev->SetTextureStageState(1,D3DTSS_COLOROP,D3DTOP_DISABLE);dev->SetTextureStageState(1,D3DTSS_ALPHAOP,D3DTOP_DISABLE);
  dev->SetSamplerState(0,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);dev->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);dev->SetSamplerState(0,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP);dev->SetSamplerState(0,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP);dev->SetSamplerState(0,D3DSAMP_SRGBTEXTURE,FALSE);
- if(cfg.enabled&&cfg.demo&&!preview&&!wallMode){auto banner=image(dev,"L4D2DangoMusic 1.2.2 DEMO - "+std::string(path?"SwapChain":"Device"));draw(dev,banner,16,16,std::min(1.f,desc.Width*.9f/std::max(banner.width,1)),1.f);}
+ if(cfg.enabled&&cfg.demo&&!preview&&!wallMode){auto banner=image(dev,"L4D2DangoMusic 1.2.3-rc1 DEMO - "+std::string(path?"SwapChain":"Device"));draw(dev,banner,16,16,std::min(1.f,desc.Width*.9f/std::max(banner.width,1)),1.f);}
  auto camera=std::atomic_load(&source_camera::snapshot);const auto& gameFrame=*camera;CameraPose pose;
  bool cameraGood=usableCamera(gameFrame,now(),pose);bool cameraValid=cfg.worldLyrics&&cameraGood;
  auto chosenFrame=std::atomic_load(&source_entities::followSnapshot);auto chosenRequest=followState->target;follow::Pose chosen;bool automaticChosen=false;
@@ -1217,13 +1219,13 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
  // A verified F7 snapshot may supply a camera for lyric layout when the
  // old global camera is unavailable. Actual drawing validates the live RT/DS.
  GameCameraFrame f7PlanCamera{};
- const bool f7Plan=followRoute&&!cameraGood&&
+ const bool f7Plan=followRoute&&cfg.worldFollowOcclusion&&
   source_scene::planningFrame(f7PlanCamera,source_camera::epoch,
                                unsigned(desc.Width),unsigned(desc.Height),uint64_t(now()));
  const GameCameraFrame& followPlanCamera=f7Plan?f7PlanCamera:gameFrame;
  if(!followRoute){followWorld.releaseStorage();if(followWorldVertices.capacity())std::vector<Vertex>().swap(followWorldVertices);resetFollowRecovery();worldFollowFallbackLogged=false;worldFollowLastSubmitted=followWorld.submittedQuads;publishWorldFollowRoute("idle","waiting");}int route=followRoute?4:cinematicRoute?3:entityValid?2:wallMode?1:0;static int previousRoute=0;bool worldDrawn=false;
  if((route==3)!=(previousRoute==3)){cinematicRender.reset();worldPeakEntries.clear();worldLyricLifecycle.reset();entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();wallTextState.reset();anchors.reset();++layoutGeneration;}
- if(route!=previousRoute&&(route==4||previousRoute==4)){worldPeakEntries.clear();worldLyricLifecycle.reset();}
+ if(route!=previousRoute&&(route==4||previousRoute==4)){anchors.reset();worldPeakEntries.clear();worldLyricLifecycle.reset();}
  if(!preview&&route!=previousRoute){note(std::string("Lyric route: ")+(route==3?"cinematic":route==4?"world-follow":route==2?"entity":route==1?"wall":"world"));if(previousRoute==0)worldLyricLifecycle.retire(now()/1000.,cfg.lingerMs,cfg.transition);if(route!=2){entityPeakEntries.clear();entityLyricLifecycle.reset();entityTracker.reset();}previousRoute=route;}
  if(cfg.enabled&&cfg.worldLyrics&&build::diagnostics&&cfg.debugOverlay&&!preview&&!wallMode){auto status=image(dev,cameraValid?std::string("GAME CAMERA: ACTIVE"):std::string("GAME CAMERA: ")+source_camera::status()+" - screen fallback");draw(dev,status,16,cfg.demo?64.f:16.f,std::min(.65f,desc.Width*.9f/std::max(status.width,1)),.8f,cameraValid?0x99ffbb:0xffcc88);}
  if(followRoute){
@@ -1237,7 +1239,7 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
   const auto tick=uint64_t(now());
   const bool earlyHandled=cfg.worldFollowOcclusion&&primaryDemand&&world_follow::handled;
   const bool earlySubmitted=earlyHandled&&followWorld.submittedQuads>worldFollowLastSubmitted&&!world_follow::fault.load();
-  if(primaryDemand&&!earlySubmitted)observeFollowFailure();
+  if(cfg.worldFollowOcclusion&&primaryDemand&&!earlySubmitted)observeFollowFailure();
   const bool fallback=followRecovery.observe(tick,cfg.worldFollowOcclusion,primaryDemand,followEarlyArmed,earlySubmitted,world_follow::fault.load());
   const bool holdForPrimary=cfg.worldFollowOcclusion&&primaryDemand&&followWorld.ready&&!fallback;
   const char* reason=cfg.worldFollowOcclusion?followFailure:"occlusion_disabled";
@@ -1252,8 +1254,9 @@ HRESULT render(IDirect3DDevice9* dev,const RenderPlan& plan,IDirect3DSurface9* b
    return immediateSubmitted>submitted?compat::Submission::Submitted:
           immediateIssued>issued?compat::Submission::Uncertain:compat::Submission::Unavailable;
   };
+  const auto allowed=compat::permissions(cfg.worldFollowOcclusion,cfg.worldFollowNoDepthFallback,cfg.worldFollowFallback,primaryDemand,cameraGood);
   const auto selected=compat::dispatch(demand,earlyHandled,earlySubmitted,holdForPrimary,
-   cfg.worldFollowNoDepthFallback&&primaryDemand,cfg.worldFollowFallback,cameraGood,
+   allowed.noDepth,allowed.screen,allowed.ordinary,
    [&]{
     const auto before=followWorld.submittedQuads;
     const auto &cameraForFallback=f7Plan?followPlanCamera:gameFrame;
@@ -1318,7 +1321,7 @@ bool load(const std::filesystem::path& pluginDirectory){try{directory=pluginDire
  if(std::filesystem::exists(path)){std::ifstream f(path);cfg=decodeConfig(nlohmann::json::parse(f));}
  std::atomic_store(&settings,std::make_shared<const Config>(cfg));std::atomic_store(&savedSettings,std::filesystem::exists(path)?std::make_shared<const Config>(cfg):std::shared_ptr<const Config>{});source_walls::configure(cfg);nativeHud.loadAppearance(cfg.hud);externalCameraTest.store(cfg.cinematicEnabled);
 
- note("L4D2DangoMusic 1.2.2 config="+path.u8string()+" mode="+(cfg.demo?"DEMO":"BLF/LX")+" port="+std::to_string(cfg.port)+" offsetMs="+std::to_string(cfg.offset)+" displayMode="+cfg.mode);
+ note("L4D2DangoMusic 1.2.3-rc1 config="+path.u8string()+" mode="+(cfg.demo?"DEMO":"BLF/LX")+" port="+std::to_string(cfg.port)+" offsetMs="+std::to_string(cfg.offset)+" displayMode="+cfg.mode);
  note("Steam sync fix1: in-game SteamClient user/pipe lifecycle probes disabled");
  if(stopping.load())return FALSE;worker=reinterpret_cast<HANDLE>(_beginthreadex(nullptr,0,&musicWorkerMain,nullptr,0,nullptr));if(!worker){note("Music worker start failed");return FALSE;}return TRUE;}catch(const std::exception& e){if(logger)logger(LDB_HOST_LOG_ERROR,e.what());return FALSE;}catch(...){return FALSE;}}
 void WINAPI created(IDirect3DDevice9*){worldFollowReset();world_follow::installed=nullptr;world_follow::diagnosticInstalled=nullptr;renderResources.release();nativeHud.release();wallTextState.reset();++deviceGeneration;anchors.reset();worldPeakEntries.clear();peakIndex=-1;worldLyricLifecycle.reset();clear();reportedErrors=0;drewPixels=false;note("L4D2DangoMusic device lifecycle: created/destroyed; textures cleared");}
@@ -1436,14 +1439,14 @@ const char* menuPage(const hud::Document& doc){std::string rows;if(!doc.note.emp
 std::vector<std::string> relatedModules(){std::vector<std::string> paths;HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE|TH32CS_SNAPMODULE32,GetCurrentProcessId());if(snapshot==INVALID_HANDLE_VALUE)return paths;MODULEENTRY32W entry{};entry.dwSize=sizeof(entry);
  if(Module32FirstW(snapshot,&entry))do{if(entry.hModule==ownModule)continue;std::wstring name=entry.szModule;std::transform(name.begin(),name.end(),name.begin(),[](wchar_t c){return c>=L'A'&&c<=L'Z'?c+32:c;});
  if(name.find(L"dango")!=std::wstring::npos||GetProcAddress(entry.hModule,"L4D2DangoMusicShutdown")||GetProcAddress(entry.hModule,"LDBDangoMusicShutdown"))paths.push_back(std::filesystem::path(entry.szExePath).u8string());}while(Module32NextW(snapshot,&entry));CloseHandle(snapshot);return paths;}
-const char* diagnosticMenu(bool audit=true){std::string rows=item(u8"版本：1.2.2；进程："+std::to_string(GetCurrentProcessId()),0)+item(u8"当前 DLL："+ownPath.u8string(),0);auto others=relatedModules();
+const char* diagnosticMenu(bool audit=true){std::string rows=item(u8"版本：1.2.3-rc1；进程："+std::to_string(GetCurrentProcessId()),0)+item(u8"当前 DLL："+ownPath.u8string(),0);auto others=relatedModules();
  if(audit)note("Runtime audit pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string()+" related_modules="+std::to_string(others.size()));
  for(auto& path:others){rows+=item(u8"其他歌词模块："+path,0);if(audit)note("Other lyric module: "+path);}
  if(others.empty())rows+=item(u8"当前进程未发现其他相关模块（Host 需另查）",0);
  auto music=std::atomic_load(&snapshot);rows+=item(std::string(u8"播放器：")+(music->connected?(music->playing?u8"播放中":u8"暂停/停止"):u8"未连接")+u8"；会话 "+std::to_string(music->generation)+u8"；歌词 "+std::to_string(music->timeline.size()),0);
- return page(u8"L4D2DangoMusic 1.2.2 · 诊断",rows+item(u8"返回主菜单",0));}
+ return page(u8"L4D2DangoMusic 1.2.3-rc1 · 诊断",rows+item(u8"返回主菜单",0));}
 #else
-const char* diagnosticMenu(bool=true){return page(u8"版本与路径",item("L4D2DangoMusic 1.2.2",0)+item(ownPath.u8string(),0));}
+const char* diagnosticMenu(bool=true){return page(u8"版本与路径",item("L4D2DangoMusic 1.2.3-rc1",0)+item(ownPath.u8string(),0));}
 #endif
 void changeSettings(const Config& next,bool forceSourceRevision=false){auto published=next;if(!next.sync.enabled||!next.sync.discover)source_roster::enabled=false;auto previous=std::atomic_load(&settings);published.playbackSourceRevision=previous->playbackSourceRevision+((forceSourceRevision||previous->musicSource!=next.musicSource||previous->demo!=next.demo)?1:0);source_walls::configure(published);std::atomic_store(&settings,std::make_shared<const Config>(published));note("Settings applied enabled="+std::to_string(next.enabled)+" preset="+std::to_string(next.presetId)+" preview="+std::to_string(positionPreview.load()));}
 std::string on(bool v){return v?u8"开":u8"关";}
@@ -1625,7 +1628,7 @@ const char* menuActionImpl(void* argument){uintptr_t id=reinterpret_cast<uintptr
  if(id==27){selectPreviewPage(27);return menuPage(*catalog::page(5060,c));}
  if(id>=5260&&id<=5279){unsigned axis=unsigned(id-5260)/5,choice=unsigned(id-5260)%5;float* values[]={&c.worldFollowHeight,&c.worldFollowX,&c.worldFollowSpacing,&c.worldFollowSize};const float defaults[]={-12,0,.37f,1},lo[]={-100,-120,.10f,.4f},hi[]={100,120,.75f,2},fine[]={2,2,.02f,.05f},coarse[]={10,10,.10f,.25f};auto& v=*values[axis];v=choice==4?defaults[axis]:std::clamp(v+(choice==0?-coarse[axis]:choice==1?-fine[axis]:choice==2?fine[axis]:coarse[axis]),lo[axis],hi[axis]);changeSettings(c);worldFollowPreview=true;return nullptr;}
  if(id==5280){c.worldFollowHeight=-12;c.worldFollowX=0;c.worldFollowSpacing=.37f;c.worldFollowSize=1;changeSettings(c);worldFollowPreview=true;return nullptr;}
- if(id>=5241&&id<=5246){switch(id){case 5241:c.worldFollow=!c.worldFollow;break;case 5242:c.worldFollowLayout=(c.worldFollowLayout+1)%3;break;case 5243:c.worldFollowOcclusion=!c.worldFollowOcclusion;break;case 5244:c.worldFollowFallback=!c.worldFollowFallback;break;case 5245:c.worldFollowDistance=c.worldFollowDistance>=600?100:std::min(600.f,c.worldFollowDistance+50);break;case 5246:c.worldFollowMs=c.worldFollowMs>=1000?100:std::min(1000,c.worldFollowMs+100);break;}changeSettings(c);return nullptr;}
+ if(id>=5241&&id<=5246){switch(id){case 5241:c.worldFollow=!c.worldFollow;worldFollowPreview=false;break;case 5242:c.worldFollowLayout=(c.worldFollowLayout+1)%3;break;case 5243:c.worldFollowOcclusion=!c.worldFollowOcclusion;break;case 5244:c.worldFollowFallback=!c.worldFollowFallback;break;case 5245:c.worldFollowDistance=c.worldFollowDistance>=600?100:std::min(600.f,c.worldFollowDistance+50);break;case 5246:c.worldFollowMs=c.worldFollowMs>=1000?100:std::min(1000,c.worldFollowMs+100);break;}changeSettings(c);return nullptr;}
  if(id==5248){c.worldFollowNoDepthFallback=!c.worldFollowNoDepthFallback;changeSettings(c);return nullptr;}
  if(id==5247){c.worldFollowTilt=c.worldFollowTilt>=35?0:std::min(35.f,c.worldFollowTilt+5);changeSettings(c);return nullptr;}
  if(auto document=catalog::page(id,c,menuCatalogState(c))){selectPreviewPage(id);return menuPage(*document);}
@@ -1871,7 +1874,7 @@ void updateHudAppearance(const hud::Appearance& appearance){std::lock_guard<std:
 std::string nativeMenuNotice(){auto notice=std::atomic_load(&menuNotice);auto tick=uint64_t(now());return tick>=notice->tick&&tick-notice->tick<2000?notice->text:std::string{};}
 const char* openNativeMenu(void*){lifetime::Guard guard;if(!guard)return nullptr;nativeHud.open();return nullptr;}
 const char* nativeEntryMenu(){static std::string entry;char callback[32];std::snprintf(callback,sizeof(callback),"0x%lx",static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&openNativeMenu)));entry="\"L4D2DangoMusic\" { \"打开歌词控制面板\" { \"callback\" \""+std::string(callback)+"\" \"user_data\" \"0x0\" } }";return entry.c_str();}
-const char* rootMenu(bool title){if(!title)worldFollowPreview=false;if(title)return "L4D2DangoMusic 1.2.2";positionPreview=false;positionPreviewMotion=false;wallPositionPreview=false;auto c=*std::atomic_load(&settings);auto saved=std::atomic_load(&savedSettings);auto state=saveState.load();bool saving=state==1||bool(std::atomic_load(&pendingSave));return menuPage(catalog::root(c,menus::saveLabel(c,saved?*saved:Config{},saving,state<0,bool(saved)),(std::atomic_load(&followSettings)->enabled||c.autoFollow.enabled)));}
+const char* rootMenu(bool title){if(!title)worldFollowPreview=false;if(title)return "L4D2DangoMusic 1.2.3-rc1";positionPreview=false;positionPreviewMotion=false;wallPositionPreview=false;auto c=*std::atomic_load(&settings);auto saved=std::atomic_load(&savedSettings);auto state=saveState.load();bool saving=state==1||bool(std::atomic_load(&pendingSave));return menuPage(catalog::root(c,menus::saveLabel(c,saved?*saved:Config{},saving,state<0,bool(saved)),(std::atomic_load(&followSettings)->enabled||c.autoFollow.enabled)));}
 
 // One session; explicit camera OFF ends it. Permission OFF instead waits
 // for reauthorization, then a fresh session starts. No stale poses survive.
@@ -2278,15 +2281,15 @@ class LyricsPlugin final:public IL4NPlugin {
  bool started=false,attempted=false,duplicate=false;std::atomic<bool> stopStarted{false};HANDLE renderOwner=nullptr;
 public:
  const char* GetName()override{return "L4D2DangoMusic";}
- const char* GetVersion()override{return "1.2.2";}
- const char* RequestHudMenu(bool title)override{lifetime::Guard guard;if(!guard)return nullptr;start();if(duplicate){if(title)return u8"L4D2DangoMusic 1.2.2 · 重复副本已阻止";return page(u8"重复副本未启用绘制",item(u8"查看实际 DLL 路径与其他模块",24));}if(title)return "L4D2DangoMusic 1.2.2";nativeHud.open();return nativeEntryMenu();}
+ const char* GetVersion()override{return "1.2.3-rc1";}
+ const char* RequestHudMenu(bool title)override{lifetime::Guard guard;if(!guard)return nullptr;start();if(duplicate){if(title)return u8"L4D2DangoMusic 1.2.3-rc1 · 重复副本已阻止";return page(u8"重复副本未启用绘制",item(u8"查看实际 DLL 路径与其他模块",24));}if(title)return "L4D2DangoMusic 1.2.3-rc1";nativeHud.open();return nativeEntryMenu();}
  void start(){if(attempted||lifetime::closing.load())return;attempted=true;GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<const wchar_t*>(&fileLog),&ownModule);wchar_t path[32768]{};if(!GetModuleFileNameW(ownModule,path,32768))return;ownPath=path;pluginDirectory=ownPath.parent_path();logger=fileLog;nativeHud.configure(buildNativeMenu,activateNativeMenu,closeNativeMenu,nativeMenuNotice,note,updateHudAppearance);
  std::wstring ownerName=L"Local\\L4D2DangoMusic-render-"+std::to_wstring(GetCurrentProcessId());SetLastError(ERROR_SUCCESS);renderOwner=CreateMutexW(nullptr,FALSE,ownerName.c_str());DWORD ownerError=GetLastError();
  if(!renderOwner||ownerError==ERROR_ALREADY_EXISTS){duplicate=true;if(renderOwner)CloseHandle(renderOwner);renderOwner=nullptr;note("Duplicate renderer blocked pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());return;}
  HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&fileLog),&pinned)){CloseHandle(renderOwner);renderOwner=nullptr;note("DLL lifetime pin failed");return;}
  note("Runtime pid="+std::to_string(GetCurrentProcessId())+" dll="+ownPath.u8string());
- note("Build flavor: v1.2.2 ABCD active");
- note("WorldFollow v1.2.2: main-scene rendering with existing glyph atlas; compatibility fallback enabled");
+ note("Build flavor: v1.2.3-rc1 ABCD active");
+ note("WorldFollow v1.2.3-rc1: main-scene rendering with existing glyph atlas; compatibility fallback enabled");
 #if DANGO_DIAGNOSTICS
  for(auto& other:relatedModules())note("Other lyric module: "+other);
 #endif

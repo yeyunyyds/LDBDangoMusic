@@ -68,6 +68,8 @@ struct Client {
 };
 int main(int argc,char** argv){
  init();Client visual(L".\\fixture-visual.dll"),dango(L".\\fixture-dango.dll");
+ Client third(L".\\fixture-third.dll");
+ assert(third.connect(device())==E_PENDING);
  bool dangoFirst=argc>1&&std::strcmp(argv[1],"dango")==0;
  Client& first=dangoFirst?dango:visual;Client& second=dangoFirst?visual:dango;
  assert(first.connect(device())==S_OK);auto hook=deviceTable[17];assert(hook!=reinterpret_cast<void*>(&devicePresent));
@@ -89,8 +91,12 @@ int main(int argc,char** argv){
  failRestore=true;present();assert(copies==13&&back.value==111);back.value=100;
  failRestore=false;present();assert(copies==13&&shown==100);
  assert(device()->Reset(&params)==S_OK);present();assert(copies==15&&shown==111&&back.value==100);
- assert(first.disconnect()==S_OK);present();assert(copies==17&&shown==(dangoFirst?101:110));
- assert(second.disconnect()==S_OK);present();assert(copies==17&&shown==100&&clean.references==0);
+ assert(third.connect(device())==S_OK&&!third.host());
+ third.set(TRUE,FALSE);present();assert(shown==121);
+ assert(first.disconnect()==S_OK);present();assert(shown==(dangoFirst?111:120));
+ assert(third.disconnect()==S_OK&&third.connect(device())==S_OK);
+ assert(third.disconnect()==S_OK);present();assert(copies==21&&shown==(dangoFirst?101:110));
+ assert(second.disconnect()==S_OK);present();assert(copies==21&&shown==100&&clean.references==0);
  assert(visual.get().prepared==visual.get().finished&&dango.get().prepared==dango.get().finished);
  std::puts(dangoFirst?"PASS: Dango host, Visual client":"PASS: Visual host, Dango client");
 }

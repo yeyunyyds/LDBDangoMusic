@@ -3,6 +3,11 @@ namespace dango::compat {
 // Renderer priority is a policy, not a side effect of whichever draw hook ran
 // first. "Uncertain" means a draw may already have reached the driver:
 // never issue another lyric draw for this frame.
+struct Permissions {bool noDepth,screen,ordinary;};
+constexpr Permissions permissions(bool occlusion,bool fallback,bool screen,bool primary,bool camera){
+ const bool recover=occlusion&&fallback;
+ return {primary&&(!occlusion||recover),recover&&screen,recover&&camera};
+}
 enum class Submission {Unavailable, Submitted, Uncertain};
 enum class Route {Idle, Primary, Waiting, NoDepthWorld, Screen, OrdinaryWorld, Uncertain, Unavailable};
 
