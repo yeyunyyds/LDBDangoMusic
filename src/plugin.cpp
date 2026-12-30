@@ -2299,8 +2299,8 @@ public:
  void OnD3DDeviceCreated(void* pointer,bool)override{lifetime::Guard guard;if(!guard)return;start();if(!started||!pointer)return;
  const l4npresent::Client client{sizeof(l4npresent::Client),l4npresent::Version,l4npresent::Dango,nullptr,&presentEnter,&presentLeave,&presentPrepare,&presentDraw,&presentFinish,&presentCreated,&presentBeforeReset,&presentAfterReset};
  auto hr=presentEndpoint.connect(client,static_cast<IDirect3DDevice9*>(pointer));
- if(SUCCEEDED(hr))note(presentEndpoint.host?"Present Broker V1: HOST DangoMusic":"Present Broker V1: CLIENT DangoMusic");
- else note("Present Broker V1: DangoMusic attach failed, no competing hook installed");}
+ if(SUCCEEDED(hr))note(presentEndpoint.host?"Present Broker V2: HOST DangoMusic":"Present Broker V2: CLIENT DangoMusic");
+ else note("Present Broker V2: DangoMusic attach failed, no competing hook installed");}
  // L4N's destructor path may be under Loader Lock. No waits, locks,
  // resource releases, cross-DLL calls, or worker destruction here.
  void requestStop() noexcept {lifetime::requestStop();source_scene::stageConsumer.store(nullptr,std::memory_order_release);source_scene::wanted=false;stopping=true;externalCameraTest=false;externalCameraActive=false;source_camera::frameListener=nullptr;}
