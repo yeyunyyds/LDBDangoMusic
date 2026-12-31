@@ -1,4 +1,4 @@
-## 1.2.3-rc1 实机候选
+## v1.2.3 更新
 
 世界跟随关闭时退出跟随并清理锚点。关闭真实遮挡直接跟随。开启后仅在允许遮挡回退时尝试无遮挡跟随、可选屏幕、普通世界。普通歌词复用距离下限为设置值的一半。
 
@@ -6,8 +6,8 @@ Present Broker V2 仅配合同代插件，支持单独使用。两个宿主先�
 
 # L4D2DangoMusic
 
-> 当前稳定版：[v1.2.2](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.2)。本版整合世界跟随歌词兼容回退、原生菜单修复及自定义字体；见 [v1.2.2 更新说明](docs/releases/v1.2.2.md) 与 [菜单使用说明](docs/menu-navigation-preview.md)。
-> **v1.2.2 更新重点**：四级世界歌词兼容回退、不会占用操作编号的菜单说明、自定义 Windows 系统字体及 TTF/OTF/TTC 私人字体。已完成自动化回归和本机基础验证；原反馈者的深度异常是否彻底缓解仍需原环境复验。
+> 当前稳定版：[v1.2.3](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.3)。
+> 与 Visual 共用请同步更新到 1.1.5。
 
 为《求生之路 2》（Left 4 Dead 2）提供音乐歌词显示的 L4N 插件。通过兼容 LX / BLF 的本地音乐 API 获取播放进度和歌词，在游戏中呈现带逐字动画的歌词，并支持世界空间定位、歌名与作者显示以及游戏内调节。
 
@@ -61,7 +61,7 @@ Present Broker V2 仅配合同代插件，支持单独使用。两个宿主先�
 
 ## 安装
 
-[下载正式版 v1.2.2](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.2.2/L4D2DangoMusic-1.2.2-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.2)
+[下载正式版 v1.2.3](https://github.com/yeyunyyds/LDBDangoMusic/releases/download/v1.2.3/L4D2DangoMusic-1.2.3-l4n.zip) · [Release 说明](https://github.com/yeyunyyds/LDBDangoMusic/releases/tag/v1.2.3)
 
 > 升级时备份并保留现有 `config.json`，仅替换 DLL。世界跟随歌词默认关闭；如需该功能，在插件菜单中开启。自定义字体文件不会包含在发行包中，升级时保留 `fonts/` 目录。
 

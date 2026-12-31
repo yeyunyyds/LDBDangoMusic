@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed on v1.2.2 candidate release/documentation inconsistencies.
+"""Fail closed on v1.2.3 candidate release/documentation inconsistencies.
 
 Safe to run before merge; never creates a tag, GitHub Release or artifact.
 """
@@ -9,7 +9,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 version = runpy.run_path(str(root / "scripts/package.py"))["VERSION"]
-if version != "1.2.2":
+if version != "1.2.3":
     raise SystemExit(f"Unexpected candidate version: {version}")
 
 main = (root / "README.md").read_text(encoding="utf-8")
@@ -25,7 +25,7 @@ def expect(what, conditions):
         raise SystemExit(f"{what} pre-release check failed: " + ", ".join(missing))
 
 expect("README.md", [
-    ("candidate version", "v1.2.2" in main),
+    ("candidate version", "v1.2.3" in main),
     ("four-stage route", "真实遮挡世界歌词" in main and "普通世界歌词" in main),
     ("font settings", "lyricFont" in main and "歌词字体" in main),
     ("custom TTF", ".ttf" in main),
@@ -33,10 +33,10 @@ expect("README.md", [
     ("custom TTC", ".ttc" in main),
     ("config backup", "config.json" in main),
     ("install path", "bin/neko/plugins/L4D2DangoMusic.dll" in main),
-    ("v1.2.2 stable title", "> 当前稳定版：[v1.2.2]" in main),
-    ("v1.2.2 published release URL", "releases/tag/v1.2.2" in main),
-    ("v1.2.2 installer URL", "releases/download/v1.2.2/L4D2DangoMusic-1.2.2-l4n.zip" in main),
-    ("not still pending", "v1.2.2 尚未创建" not in main and "v1.2.2 目前仅提供候选" not in main),
+    ("v1.2.3 stable title", "> 当前稳定版：[v1.2.3]" in main),
+    ("v1.2.3 published release URL", "releases/tag/v1.2.3" in main),
+    ("v1.2.3 installer URL", "releases/download/v1.2.3/L4D2DangoMusic-1.2.3-l4n.zip" in main),
+    ("not still pending", "v1.2.3 尚未创建" not in main and "v1.2.3 目前仅提供候选" not in main),
     ("VAC disclosure", "VAC" in main),
 ])
 expect("installer README", [
@@ -49,7 +49,7 @@ expect("installer README", [
     ("no v1.2.1 release heading", "## v1.2.1 更新重点" not in installer),
 ])
 expect("release notes", [
-    ("heading", "v1.2.2" in notes),
+    ("heading", "v1.2.3" in notes),
     ("WorldFollow", "四级兼容链" in notes),
     ("fonts", "TTF/OTF/TTC" in notes),
     ("honest failure scope", "真实深度异常" in notes),
@@ -73,4 +73,4 @@ expect("default config", [
     ("no private default font", config["lyricFont"]["file"] == ""),
     ("network discovery default off", config["steamSync"]["discover"] is False),
 ])
-print("Passed: v1.2.2 source README, installer README, release notes, production log version, config defaults and manual publication gate")
+print("Passed: v1.2.3 source README, installer README, release notes, production log version, config defaults and manual publication gate")

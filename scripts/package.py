@@ -8,7 +8,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.2.3-rc1'
+VERSION = '1.2.3'
 
 
 def main():
@@ -25,13 +25,13 @@ def main():
         raise RuntimeError('Diagnostics are archived and cannot be packaged on main')
     if not diagnostic_blob and b'DANGO_PRODUCTION_NO_DIAGNOSTICS' not in blob:
         raise RuntimeError('Missing production build marker')
-    if b'Build flavor: v1.2.3-rc1 ABCD active' not in blob or b'Native shadow tick:' in blob:
+    if b'Build flavor: v1.2.3 ABCD active' not in blob or b'Native shadow tick:' in blob:
         raise RuntimeError('Expected the integrated ABCD build, not a shadow or baseline DLL')
-    if b'L4D2DangoMusic 1.2.3-rc1 [' not in blob or b'L4D2DangoMusic 1.2.1 [' in blob:
-        raise RuntimeError('Stale runtime log prefix: expected v1.2.3-rc1')
+    if b'L4D2DangoMusic 1.2.3 [' not in blob or b'L4D2DangoMusic 1.2.1 [' in blob:
+        raise RuntimeError('Stale runtime log prefix: expected v1.2.3')
     if not args.variant:
         required = (
-            b'WorldFollow v1.2.3-rc1: main-scene rendering with existing glyph atlas',
+            b'WorldFollow v1.2.3: main-scene rendering with existing glyph atlas',
             b'WorldFollow main-scene rendering active',
             b'WorldFollow compatibility renderer active',
         )
