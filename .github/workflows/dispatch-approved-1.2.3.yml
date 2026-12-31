@@ -1,0 +1,22 @@
+name: Dispatch approved DangoMusic v1.2.3
+on:
+  push:
+    branches: [ops/publish-dango-1.2.3]
+permissions:
+  contents: write
+  actions: write
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE: 7ab70ff40076ae320dcf6518048c7c338dd8bfd4
+    steps:
+      - name: Verify approved main commit, tag and dispatch manual publication
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/git/ref/heads/main --jq .object.sha)" = "$SOURCE"
+          gh api --method POST repos/$GH_REPO/git/refs -f ref=refs/tags/v1.2.3 -f sha="$SOURCE"
+          test "$(gh api repos/$GH_REPO/git/ref/tags/v1.2.3 --jq .object.sha)" = "$SOURCE"
+          gh workflow run release.yml --ref main -f tag=v1.2.3 -f confirmation=PUBLISH
